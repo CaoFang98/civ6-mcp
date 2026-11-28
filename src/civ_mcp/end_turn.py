@@ -1077,7 +1077,21 @@ async def execute_end_turn(gs: GameState) -> str:
                         f'print(can and "CAN_END" or "CANNOT_END"); '
                         f'print("{lq.SENTINEL}")'
                     )
-                    if any(l == "CAN_END" for l in can_end_lines):
+                    # Some ports report CAN_END while these decisions are still
+                    # missing. Sending ACTION_ENDTURN then waits for a turn that
+                    # cannot advance; return the blocker to the caller instead.
+                    required_decision_missing = any(
+                        bt in {
+                            "ENDTURN_BLOCKING_RESEARCH",
+                            "ENDTURN_BLOCKING_CIVIC",
+                            "ENDTURN_BLOCKING_PRODUCTION",
+                        }
+                        for bt, _ in hard_blockers
+                    )
+                    if (
+                        any(l == "CAN_END" for l in can_end_lines)
+                        and not required_decision_missing
+                    ):
                         log.info(
                             "UI.CanEndTurn()=true despite blockers %s — proceeding",
                             [bt for bt, _ in hard_blockers],

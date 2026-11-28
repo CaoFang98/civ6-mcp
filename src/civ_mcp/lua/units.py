@@ -1753,6 +1753,8 @@ def build_builder_tasks_query() -> str:
     return """
 local me = Game.GetLocalPlayer()
 local pCities = Players[me]:GetCities()
+local pTech = Players[me]:GetTechs()
+{RES_VISIBLE}
 
 -- Gather all builders with charges
 local builders = {}
@@ -1819,6 +1821,10 @@ for _, city in pCities:Members() do
                 local distIdx = plot:GetDistrictType()
                 local impIdx = plot:GetImprovementType()
                 local resIdx = plot:GetResourceType()
+                if resIdx >= 0 then
+                    local resource = GameInfo.Resources[resIdx]
+                    if not resource or not resVisible(resource) then resIdx = -1 end
+                end
 
                 -- Skip tiles with districts
                 if distIdx < 0 then
@@ -1916,7 +1922,7 @@ for _, b in ipairs(builders) do
     print("BUILDER|" .. b.id .. "|" .. b.idx .. "|" .. b.x .. "," .. b.y .. "|" .. b.charges .. "|" .. string.format("%.1f", b.moves))
 end
 print("{SENTINEL}")
-""".replace("{SENTINEL}", SENTINEL)
+""".replace("{SENTINEL}", SENTINEL).replace("{RES_VISIBLE}", _LUA_RES_VISIBLE)
 
 
 def parse_builder_tasks(

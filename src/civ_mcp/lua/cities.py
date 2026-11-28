@@ -5,6 +5,7 @@ from __future__ import annotations
 from civ_mcp.lua._helpers import (
     _ITEM_PARAM_MAP,
     _ITEM_TABLE_MAP,
+    _LUA_RES_VISIBLE,
     SENTINEL,
     _bail,
     _bail_lua,
@@ -16,6 +17,8 @@ from civ_mcp.lua.models import CityInfo, ProductionOption
 def build_cities_query() -> str:
     return """
 local me = Game.GetLocalPlayer()
+local pTech = Players[me]:GetTechs()
+{RES_VISIBLE}
 local hashName = {}
 for u in GameInfo.Units() do hashName[u.Hash] = u.UnitType end
 for b in GameInfo.Buildings() do hashName[b.Hash] = b.BuildingType end
@@ -111,7 +114,7 @@ for i, c in Players[me]:GetCities():Members() do
             local imp = plot:GetImprovementType()
             if res >= 0 and imp < 0 then
                 local resInfo = GameInfo.Resources[res]
-                if resInfo then
+                if resInfo and resVisible(resInfo) then
                     table.insert(unimproved, resInfo.ResourceType:gsub("RESOURCE_","") .. "@" .. px .. "," .. py)
                 end
             end
@@ -165,7 +168,7 @@ for i = 1, #cityCoords do for j = i + 1, #cityCoords do
     print("DIST|" .. cityCoords[i].name .. "|" .. cityCoords[j].name .. "|" .. d)
 end end
 print("{SENTINEL}")
-""".replace("{SENTINEL}", SENTINEL)
+""".replace("{SENTINEL}", SENTINEL).replace("{RES_VISIBLE}", _LUA_RES_VISIBLE)
 
 
 def build_city_attack(city_id: int, target_x: int, target_y: int) -> str:

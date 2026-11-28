@@ -34,6 +34,8 @@ from civ_mcp.logger import GameLogger
 from civ_mcp.map_capture import MapCapture
 from civ_mcp.spatial import SpatialTracker
 from civ_mcp.spectator import CameraController, PopupWatcher
+from civ_mcp.action_view import ActionView
+from pathlib import Path
 from civ_mcp.telemetry import (
     EVENT_CITY_ROW,
     EVENT_DIARY_ROW,
@@ -56,6 +58,7 @@ class AppContext:
     spatial: SpatialTracker
     map_capture: MapCapture
     watchdog: GameOverWatchdog
+    action_view: ActionView | None = None
 
 
 async def _auto_boot(conn: GameConnection, save_name: str) -> None:
@@ -326,17 +329,28 @@ async def lifespan(server: FastMCP) -> AsyncIterator[AppContext]:
     camera = CameraController(conn)
     popup_watcher = PopupWatcher(conn)
     watchdog = GameOverWatchdog(gs, logger)
-    camera.start()
-    popup_watcher.start()
+    if os.environ.get("CIV_MCP_SPECTATOR", "1") == "1":
+        camera.start()
+        popup_watcher.start()
     watchdog.start()
 
     # Start the web dashboard API as a background task (port 8000)
-    web_app = create_app(gs)
-    uvi_config = uvicorn.Config(web_app, host="0.0.0.0", port=8000, log_level="info")
-    uvi_server = uvicorn.Server(uvi_config)
-    api_task = asyncio.create_task(uvi_server.serve())
-    log.info("Web API starting on http://0.0.0.0:8000")
+    uvi_server = None
+    api_task = None
+    if os.environ.get("CIV_MCP_WEB_API", "1") == "1":
+        web_app = create_app(gs)
+        uvi_config = uvicorn.Config(
+            web_app, host="127.0.0.1", port=8000, log_level="info"
+        )
+        uvi_server = uvicorn.Server(uvi_config)
+        api_task = asyncio.create_task(uvi_server.serve())
+        log.info("Web API starting on http://127.0.0.1:8000")
 
+    action_view = (ActionView(conn, Path(os.environ["CIV_MCP_ACTION_VIEW_CONTEXT"]))
+                   if os.environ.get("CIV_MCP_ACTION_VIEW") == "1"
+                   and os.environ.get("CIV_MCP_ACTION_VIEW_CONTEXT") else None)
+    if action_view:
+        action_view.start()
     try:
         yield AppContext(
             game=gs,
@@ -346,14 +360,18 @@ async def lifespan(server: FastMCP) -> AsyncIterator[AppContext]:
             spatial=spatial,
             map_capture=map_capture,
             watchdog=watchdog,
+            action_view=action_view,
         )
     finally:
+        if action_view:
+            await action_view.stop()
         await emitter.close()
         await watchdog.stop()
         await camera.stop()
         await popup_watcher.stop()
-        uvi_server.should_exit = True
-        await api_task
+        if uvi_server is not None and api_task is not None:
+            uvi_server.should_exit = True
+            await api_task
         await conn.disconnect()
 
 
@@ -415,6 +433,31 @@ async def _logged(
     *,
     tiles: set[tuple[int, int]] | None = None,
 ) -> str:
+    view = getattr(ctx.request_context.lifespan_context, "action_view", None)
+    if view is None or not view.observes(tool_name):
+        return await _logged_impl(ctx, tool_name, params, fn, tiles=tiles)
+    async with view.lock:
+        await view.before(tool_name, params)
+        try:
+            result = await _logged_impl(ctx, tool_name, params, fn, tiles=tiles)
+        except asyncio.CancelledError:
+            await view.after(tool_name, params, "Error: 调用已取消；已提交的动作可能继续执行")
+            raise
+        except Exception as exc:
+            await view.after(tool_name, params, f"Error: {exc}")
+            raise
+        await view.after(tool_name, params, result)
+        return result
+
+
+async def _logged_impl(
+    ctx: Context,
+    tool_name: str,
+    params: dict[str, Any],
+    fn: Callable[[], Awaitable[str]],
+    *,
+    tiles: set[tuple[int, int]] | None = None,
+) -> str:
     """Run a tool function with timing, error handling, and logging."""
     logger = _get_logger(ctx)
     turn = logger._turn or "?"
@@ -450,7 +493,10 @@ async def _logged(
         # Connection-loss recovery: after consecutive failures,
         # the game has likely crashed. Auto-restart from autosave.
         _logged._conn_errors = getattr(_logged, "_conn_errors", 0) + 1
-        if _logged._conn_errors >= 5:
+        if (
+            _logged._conn_errors >= 5
+            and os.environ.get("CIV_MCP_AUTO_RECOVERY", "1") == "1"
+        ):
             log.error(
                 "CONNECTION RECOVERY: %d consecutive connection failures "
                 "— triggering restart_and_load",
@@ -1948,7 +1994,11 @@ async def end_turn(
     _MAX_HANG_RETRIES = 3
     _HANG_EXTRA_WAIT = [0, 15, 30]  # extra seconds before retry per attempt
 
-    if result.startswith("HANG:") and not gs._hang_retry_active:
+    if (
+        result.startswith("HANG:")
+        and not gs._hang_retry_active
+        and os.environ.get("CIV_MCP_AUTO_RECOVERY", "1") == "1"
+    ):
         parts = result.split("|", 1)
         hang_info = parts[
             0

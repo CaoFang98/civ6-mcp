@@ -152,7 +152,7 @@ table.sort(ubParts, function(a, b)
 end)
 print("UNITBREAKDOWN|" .. table.concat(ubParts, ",") .. "|" .. unitMaint)
 pcall(function()
-    local gsIdx = Game.GetGameSpeedType()
+    local gsIdx = GameConfiguration.GetGameSpeedType()
     local gsRow = GameInfo.GameSpeeds[gsIdx]
     if gsRow then
         local gsName = Locale.Lookup(gsRow.Name)
