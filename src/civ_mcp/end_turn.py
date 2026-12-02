@@ -545,6 +545,11 @@ async def execute_end_turn(gs: GameState) -> str:
     except Exception:
         log.debug("Pending deal check failed", exc_info=True)
 
+    # A diplomatic response can release the original turn while this client is
+    # outside the poll loop. New-turn choices belong to the next submission.
+    if gs._pending_end_turn:
+        return await _advance_or_finish_turn(gs)
+
     # 2. Pre-dismiss any ExclusivePopupManager popups (wonder, disaster, era)
     # that may hold engine locks blocking turn advancement.
     try:
@@ -1123,6 +1128,10 @@ async def execute_end_turn(gs: GameState) -> str:
             log.debug("Blocking check failed, proceeding anyway", exc_info=True)
             break
 
+    return await _advance_or_finish_turn(gs)
+
+
+async def _advance_or_finish_turn(gs: GameState) -> str:
     # Take pre-turn snapshot.
     # When re-entering after mid-turn diplomacy (_pending_end_turn=True),
     # the turn may have already advanced. Use the previous call's snapshot
@@ -1313,7 +1322,7 @@ async def execute_end_turn(gs: GameState) -> str:
             dismissed = await gs.dismiss_popup()
             if "Dismissed" in dismissed:
                 log.info("Post-timeout popup dismissed: %s", dismissed)
-                await gs.conn.execute_write(lua)
+                # The original submission is still pending. Only poll after dismissal.
                 for _ in range(5):
                     await asyncio.sleep(2.0)
                     turn_after = await _get_turn_number(gs)
