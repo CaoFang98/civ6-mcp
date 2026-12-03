@@ -83,10 +83,15 @@ for i, u in Players[id]:GetUnits():Members() do
                                     -- Melee (d==1) doesn't need LOS.
                                     local losOK = true
                                     if rs > 0 and d > 1 then
-                                        local lp = {{}}
-                                        lp[UnitOperationTypes.PARAM_X] = tx
-                                        lp[UnitOperationTypes.PARAM_Y] = ty
-                                        losOK = UnitManager.CanStartOperation(u, UnitOperationTypes.RANGE_ATTACK, nil, lp)
+                                        -- Only InGame exposes the operation query. GameCore
+                                        -- snapshots omit ranged targets they cannot validate.
+                                        losOK = false
+                                        if UnitManager.CanStartOperation then
+                                            local lp = {}
+                                            lp[UnitOperationTypes.PARAM_X] = tx
+                                            lp[UnitOperationTypes.PARAM_Y] = ty
+                                            losOK = UnitManager.CanStartOperation(u, UnitOperationTypes.RANGE_ATTACK, nil, lp)
+                                        end
                                     end
                                     if losOK then
                                         local eInfo = GameInfo.Units[other:GetType()]
