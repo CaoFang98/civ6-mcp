@@ -343,8 +343,23 @@ class GameState:
             est_dmg = est.est_damage_to_defender if est else None
             local_id = self._local_player_id
 
-            # Brief delay then check if target still exists on the tile
-            await asyncio.sleep(0.3 if not is_melee else 0.5)
+            # A melee kill moves the attacker onto the vacated tile, sometimes
+            # several frames later. Other units may act as soon as this returns.
+            if is_melee:
+                identity = next((re.fullmatch(r"MELEE_DEFENDER\|(\d+)\|(\d+)\|(\d+)", line)
+                                 for line in lines if line.startswith("MELEE_DEFENDER|")), None)
+                if not identity:
+                    raise RuntimeError("Submitted melee attack has no defender identity; reconcile before continuing")
+                owner, defender, health = map(int, identity.groups())
+                query = lq.build_melee_settlement_query(unit_index, target_x, target_y, owner, defender, health)
+                for _ in range(20):
+                    await asyncio.sleep(0.25)
+                    if "MELEE_SETTLED" in await self.conn.execute_write(query):
+                        break
+                else:
+                    raise RuntimeError("Submitted melee attack has no confirmed outcome; reconcile before continuing")
+            else:
+                await asyncio.sleep(0.3)
             followup: list[str] = []
             try:
                 followup = await self.conn.execute_write(

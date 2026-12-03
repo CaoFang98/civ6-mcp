@@ -406,6 +406,7 @@ else
     if not UnitManager.CanStartOperation(unit, UnitOperationTypes.MOVE_TO, nil, params) then
         {_bail_lua('"ERR:ATTACK_BLOCKED|Cannot attack " .. enemyName .. " at ({target_x},{target_y}) (map dist=" .. dist .. "). Unit not adjacent or blocked by popup/diplomacy."')}
     end
+    print("MELEE_DEFENDER|" .. enemyOwner .. "|" .. enemy:GetID() .. "|" .. enemyHP)
     UnitManager.RequestOperation(unit, UnitOperationTypes.MOVE_TO, params)
     -- Verify unit reached adjacency (MOVE_TO resolves synchronously for movement)
     local newX, newY = unit:GetX(), unit:GetY()
@@ -432,6 +433,28 @@ else
     report = report .. "|your HP:" .. myHP .. " -> " .. myAfterHP .. " CS:" .. myCS
     print(report)
 end
+print("{SENTINEL}")
+"""
+
+
+def build_melee_settlement_query(attacker: int, x: int, y: int, owner: int, defender: int, hp: int) -> str:
+    """Check the submitted combat in InGame without issuing another operation."""
+    return f"""
+local me = Game.GetLocalPlayer()
+local unit = UnitManager.GetUnit(me, {attacker})
+local settled = not unit or (unit:GetX() == {x} and unit:GetY() == {y})
+if not settled and PlayersVisibility[me]:IsVisible({x}, {y}) then
+    local occupants = Map.GetUnitsAt({x}, {y})
+    if occupants then
+        for other in occupants:Units() do
+            if other:GetOwner() == {owner} and other:GetID() == {defender} then
+                local health = other:GetMaxDamage() - other:GetDamage()
+                if health > 0 and health < {hp} then settled = true end
+            end
+        end
+    end
+end
+print(settled and "MELEE_SETTLED" or "MELEE_PENDING")
 print("{SENTINEL}")
 """
 

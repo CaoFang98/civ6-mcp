@@ -273,6 +273,7 @@ from civ_mcp.lua.tech import (  # noqa: F401
 from civ_mcp.lua.units import (  # noqa: F401
     build_alert_unit,
     build_attack_followup_query,
+    build_melee_settlement_query,
     build_attack_unit,
     build_automate_explore,
     build_builder_tasks_query,
