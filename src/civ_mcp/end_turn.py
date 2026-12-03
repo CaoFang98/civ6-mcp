@@ -1147,7 +1147,8 @@ async def _advance_or_finish_turn(gs: GameState) -> str:
             snap_before = await gs._take_snapshot()
         except Exception:
             log.debug("Pre-turn snapshot failed", exc_info=True)
-            snap_before = gs._last_snapshot
+            # A previous snapshot cannot identify this new submission.
+            snap_before = None
 
     # Pre-turn threat scan (for fog-of-war direction tracking)
     threats_before: list[lq.ThreatInfo] = []
@@ -1158,6 +1159,8 @@ async def _advance_or_finish_turn(gs: GameState) -> str:
         log.debug("Pre-turn threat scan failed", exc_info=True)
 
     turn_before = snap_before.turn if snap_before else await _get_turn_number(gs)
+    if turn_before is None and not gs._pending_end_turn:
+        return "ERR:TURN_UNKNOWN|Could not observe the current turn; end_turn was not submitted."
 
     # Request end turn — but skip if a previous ACTION_ENDTURN is still in flight.
     # This prevents duplicate requests that cause turns to skip (e.g. 412 → 415).
