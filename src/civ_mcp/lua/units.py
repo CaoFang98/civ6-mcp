@@ -352,8 +352,11 @@ params[UnitOperationTypes.PARAM_X] = {target_x}
 params[UnitOperationTypes.PARAM_Y] = {target_y}
 -- Determine attack type
 local unitInfo = GameInfo.Units[unit:GetType()]
-local isRanged = UnitManager.CanStartOperation(unit, UnitOperationTypes.RANGE_ATTACK, nil, true)
-local isAir = (not isRanged) and UnitManager.CanStartOperation(unit, UnitOperationTypes.AIR_ATTACK, nil, params)
+local isAir = unitInfo and unitInfo.Domain == "DOMAIN_AIR" and
+    UnitManager.CanStartOperation(unit, UnitOperationTypes.AIR_ATTACK, nil, params)
+local isRanged = not isAir and ((unitInfo and unitInfo.Domain ~= "DOMAIN_AIR" and
+    ((unitInfo.RangedCombat or 0) > 0 or (unitInfo.Bombard or 0) > 0)) or
+    UnitManager.CanStartOperation(unit, UnitOperationTypes.RANGE_ATTACK, nil, true))
 if isRanged then
     if unit:GetMovesRemaining() <= 0 then
         {_bail("ERR:NO_MOVES|Unit has no movement points for ranged attack. Ranged attacks require movement. Move and attack on separate turns, or attack before moving.")}
@@ -372,12 +375,12 @@ if isRanged then
         UnitManager.RequestOperation(unit, UnitOperationTypes.RANGE_ATTACK, params)
         print("OK:RANGE_ATTACK|target:" .. enemyName .. " at ({target_x},{target_y})|pre_hp:" .. enemyHP .. "/" .. enemyMaxHP .. "|your HP:" .. myHP .. "|range:" .. rng .. " dist:" .. dist)
         print("{SENTINEL}"); return
-    elseif dist <= 1 then
-        -- Ranged failed at melee range: fall through to melee attack below
-        isRanged = false
     else
         {_bail_lua(f'"ERR:NO_LOS|Cannot ranged-attack target at ({target_x},{target_y}) from (" .. ux .. "," .. uy .. "). LOS blocked or unit already attacked this turn."')}
     end
+end
+if unitInfo and unitInfo.Domain == "DOMAIN_AIR" and not isAir then
+    {_bail("ERR:ATTACK_BLOCKED|Air attack unavailable for this target")}
 end
 if isAir then
     -- Air units (jet bombers, jet fighters, bombers, fighters): use AIR_ATTACK operation.
