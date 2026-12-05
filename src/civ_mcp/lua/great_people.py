@@ -146,22 +146,50 @@ for _, entry in ipairs(timeline) do
             end
         end
         local myPoints = 0
+        local myPPT = 0
         local threshold = entry.Cost or 0
         local pGP = Players[me]:GetGreatPeoplePoints()
         if pGP then
-            myPoints = pGP:GetPointsTotal(entry.Class)
+            myPoints = pGP:GetPointsTotal(entry.Class) or 0
+            pcall(function() myPPT = pGP:GetPointsPerTurn(entry.Class) or 0 end)
         end
-        local ability = getAbility(indivInfo)
+        -- Rival GP race progress bars (visible in Great People screen; unmet civs anonymized)
+        local pDiplo = Players[me]:GetDiplomacy()
+        local rivals = {{}}
+        local unmetN = 0
+        for pid = 0, 62 do
+            if pid ~= me and Players[pid] and Players[pid]:IsMajor() and Players[pid]:IsAlive() then
+                local rGP = Players[pid]:GetGreatPeoplePoints()
+                if rGP then
+                    local rPts = rGP:GetPointsTotal(entry.Class) or 0
+                    local rPPT = 0
+                    pcall(function() rPPT = rGP:GetPointsPerTurn(entry.Class) or 0 end)
+                    if rPts > 0 or rPPT > 0 then
+                        local rLabel = ""
+                        if pDiplo and pDiplo:HasMet(pid) then
+                            rLabel = Locale.Lookup(PlayerConfigurations[pid]:GetCivilizationShortDescription()):gsub("|", "/"):gsub(";", ",")
+                        else
+                            unmetN = unmetN + 1
+                            rLabel = "Unmet #" .. unmetN
+                        end
+                        table.insert(rivals, rLabel .. ":" .. math.floor(rPts) .. "(+" .. string.format("%.1f", rPPT) .. "/t)")
+                    end
+                end
+            end
+        end
+        local ability = getAbility(indivInfo):gsub("|", "/"):gsub("[\\r\\n]+", " ")
         local goldCost = 0
         local faithCost = 0
+        local rejectCost = 0
         local canRecruit = false
         pcall(function()
             goldCost = gp:GetPatronizeCost(me, entry.Individual, 2)
             faithCost = gp:GetPatronizeCost(me, entry.Individual, 5)
             canRecruit = gp:CanRecruitPerson(me, entry.Individual)
+            rejectCost = gp:GetRejectCost(me, entry.Individual) or 0
         end)
-        local costStr = "gold:" .. goldCost .. ",faith:" .. faithCost .. ",recruit:" .. tostring(canRecruit)
-        print("GP|" .. className .. "|" .. indivName .. "|" .. eraName .. "|" .. threshold .. "|" .. claimant .. "|" .. myPoints .. "|" .. ability .. "|" .. costStr .. "|" .. entry.Individual)
+        local costStr = "gold:" .. goldCost .. ",faith:" .. faithCost .. ",recruit:" .. tostring(canRecruit) .. ",reject:" .. rejectCost
+        print("GP|" .. className .. "|" .. indivName .. "|" .. eraName .. "|" .. threshold .. "|" .. claimant .. "|" .. myPoints .. "|" .. ability .. "|" .. costStr .. "|" .. entry.Individual .. "|" .. string.format("%.1f", myPPT) .. "|" .. table.concat(rivals, ";"))
     end
     end
 end
@@ -216,7 +244,7 @@ print("{SENTINEL}")
 
 
 def build_reject_great_person(individual_id: int) -> str:
-    """Pass on a Great Person (costs faith). InGame context."""
+    """Pass on a Great Person (costs Great Person points of that class). InGame context."""
     return f"""
 local me = Game.GetLocalPlayer()
 local gp = Game.GetGreatPeople()
@@ -231,7 +259,7 @@ kParams[PlayerOperations.PARAM_GREAT_PERSON_INDIVIDUAL_TYPE] = {individual_id}
 UI.RequestPlayerOperation(me, PlayerOperations.REJECT_GREAT_PERSON, kParams)
 local ind = GameInfo.GreatPersonIndividuals[{individual_id}]
 local name = ind and Locale.Lookup(ind.Name) or "unknown"
-print("OK:REJECTED|" .. name .. "|faith_cost:" .. cost)
+print("OK:REJECTED|" .. name .. "|gp_points_cost:" .. cost)
 print("{SENTINEL}")
 """
 
@@ -347,10 +375,11 @@ def parse_great_people_response(lines: list[str]) -> list[GreatPersonInfo]:
                 ability = parts[7] if len(parts) >= 8 else ""
                 gold_cost = 0
                 faith_cost = 0
+                reject_cost = 0
                 can_recruit = False
                 individual_id = 0
                 if len(parts) >= 10:
-                    cost_str = parts[8]  # "gold:X,faith:Y,recruit:true/false"
+                    cost_str = parts[8]  # "gold:X,faith:Y,recruit:true/false,reject:Z"
                     for kv in cost_str.split(","):
                         k, _, v = kv.partition(":")
                         if k == "gold":
@@ -359,7 +388,15 @@ def parse_great_people_response(lines: list[str]) -> list[GreatPersonInfo]:
                             faith_cost = _int(v) if v else 0
                         elif k == "recruit":
                             can_recruit = v == "true"
+                        elif k == "reject":
+                            reject_cost = _int(v) if v else 0
                     individual_id = _int(parts[9])
+                ppt = float(parts[10]) if len(parts) > 10 and parts[10] else 0.0
+                rivals = (
+                    [r for r in parts[11].split(";") if r]
+                    if len(parts) > 11 and parts[11]
+                    else []
+                )
                 results.append(
                     GreatPersonInfo(
                         class_name=parts[1],
@@ -373,6 +410,9 @@ def parse_great_people_response(lines: list[str]) -> list[GreatPersonInfo]:
                         faith_cost=faith_cost,
                         can_recruit=can_recruit,
                         individual_id=individual_id,
+                        points_per_turn=ppt,
+                        rival_progress=rivals,
+                        reject_cost=reject_cost,
                     )
                 )
     return results

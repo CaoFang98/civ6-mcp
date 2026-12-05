@@ -55,6 +55,8 @@ def build_notifications_query() -> str:
     """Query NotificationManager for active notifications (InGame context)."""
     return """
 local me = Game.GetLocalPlayer()
+local pDiplo = Players[me]:GetDiplomacy()
+local pVis = PlayersVisibility[me]
 local nm = NotificationManager
 local list = nm.GetList(me)
 local total = 0
@@ -67,17 +69,25 @@ if list then
             if entry and not entry:IsDismissed() then
                 local typeName = entry:GetTypeName() or "UNKNOWN"
                 local msg = (entry:GetMessage() or ""):gsub("|", "/")
-                if typeName:find("WONDER") then
+                local x, y = -1, -1
+                pcall(function() x, y = entry:GetLocation() end)
+                if x == nil then x = -1 end
+                if y == nil then y = -1 end
+                local locRevealed = (x >= 0 and y >= 0 and pVis and pVis:IsRevealed(x, y))
+                if typeName:find("WONDER") and x >= 0 and y >= 0 then
                     pcall(function()
-                        local wx, wy = entry:GetLocation()
-                        if wx and wx >= 0 then
-                            local wPlot = Map.GetPlot(wx, wy)
-                            if wPlot then
-                                local wOwner = wPlot:GetOwner()
-                                if wOwner and wOwner >= 0 and PlayerConfigurations[wOwner] then
+                        local wPlot = Map.GetPlot(x, y)
+                        if wPlot then
+                            local wOwner = wPlot:GetOwner()
+                            if wOwner and wOwner >= 0 and PlayerConfigurations[wOwner] then
+                                if wOwner == me or (pDiplo and pDiplo:HasMet(wOwner)) then
                                     local civShort = Locale.Lookup(PlayerConfigurations[wOwner]:GetCivilizationShortDescription())
                                     if civShort then msg = msg .. " [" .. civShort .. "]" end
+                                else
+                                    msg = msg .. " [Unmet Civilization]"
                                 end
+                            end
+                            if locRevealed then
                                 local dt = wPlot:GetDistrictType()
                                 if dt and dt >= 0 and GameInfo.Districts[dt] then
                                     local dName = Locale.Lookup(GameInfo.Districts[dt].Name)
@@ -87,11 +97,10 @@ if list then
                         end
                     end)
                 end
+                if not locRevealed then
+                    x, y = -1, -1
+                end
                 local turn = entry:GetAddedTurn() or -1
-                local x, y = -1, -1
-                pcall(function() x, y = entry:GetLocation() end)
-                if x == nil then x = -1 end
-                if y == nil then y = -1 end
                 print("NOTIF|" .. typeName .. "|" .. msg .. "|" .. turn .. "|" .. x .. "," .. y)
                 emitted = emitted + 1
             end

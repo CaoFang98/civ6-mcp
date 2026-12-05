@@ -221,6 +221,14 @@ class UnitInfo:
     upgrade_cost: int = 0
     valid_improvements: list[str] = field(default_factory=list)
     religion: str = ""
+    bombard_strength: int = 0
+    xp: int = 0
+    xp_needed: int = 0
+    owned_promotions: list[str] = field(default_factory=list)
+    is_embarked: bool = False
+    fortify_turns: int = 0
+    formation: str = ""  # "", "CORPS", "ARMY"
+    gp_ability: str = ""
 
 
 @dataclass
@@ -283,6 +291,15 @@ class CityInfo:
     buildings: list[str] = field(
         default_factory=list
     )  # completed buildings (BUILDING_ prefix stripped)
+    amenities_needed: int = 0
+    specialty_districts_built: int = 0
+    specialty_districts_cap: int = 1
+    is_capital: bool = False
+    is_under_siege: bool = False
+    power_required: int = 0
+    is_powered: bool = True
+    governor_name: str = ""
+    yield_focus: str = ""
 
 
 @dataclass
@@ -295,6 +312,12 @@ class ProductionOption:
     is_repair: bool = False  # True if repairing a pillaged district/building
     repair_x: int | None = None  # district repair X coordinate
     repair_y: int | None = None  # district repair Y coordinate
+    faith_cost: int = -1  # faith purchase cost (-1 = not purchasable)
+    faith_only: bool = False  # True for Missionaries/Apostles/Naturalists/Rock Bands/Cultists
+    progress_pct: int = 0  # partial production progress (0-99)
+    can_corps: bool = False
+    can_army: bool = False
+    details: str = ""  # combat stats / wonder / project description
 
 
 @dataclass
@@ -326,6 +349,14 @@ class TileInfo:
         -1
     )  # -1=none, 0=ancient, 1=medieval, 2=industrial, 3=modern, 4=railroad
     movement_cost: int = 1  # base movement cost for land units
+    appeal: int | None = None
+    continent: str | None = None
+    wonder: str | None = None  # e.g. "BUILDING_STONEHENGE"
+    wonder_complete: bool = False
+    is_cliff: bool = False
+    lowland_level: int = -1  # -1=not lowland, 0/1/2=1m/2m/3m coastal lowland
+    is_flooded: bool = False
+    is_submerged: bool = False
 
 
 @dataclass
@@ -391,6 +422,8 @@ class LockedCivic:
     era: str = ""  # e.g. "ERA_MODERN"
     boosted: bool = False
     boost_desc: str = ""  # trigger description
+    cost: int = 0
+    unlocks: str = ""
 
 
 @dataclass
@@ -401,6 +434,8 @@ class LockedTech:
     era: str = ""  # e.g. "ERA_MODERN"
     boosted: bool = False
     boost_desc: str = ""  # trigger description
+    cost: int = 0
+    unlocks: str = ""
 
 
 @dataclass
@@ -417,6 +452,7 @@ class TechOption:
     unlocks: str  # comma-separated unlock names
     prereqs: str = ""  # comma-separated prereq tech type names
     era: str = ""  # e.g. "ERA_ANCIENT"
+    boost_pct: int = 40
 
 
 @dataclass
@@ -432,6 +468,8 @@ class CivicOption:
     boost_desc: str  # trigger description, empty if none
     prereqs: str = ""  # comma-separated prereq civic type names
     era: str = ""  # e.g. "ERA_MEDIEVAL"
+    unlocks: str = ""
+    boost_pct: int = 40
 
 
 @dataclass
@@ -446,6 +484,8 @@ class TechCivicStatus:
     completed_civic_count: int = 0
     locked_civics: list[LockedCivic] | None = None
     locked_techs: list[LockedTech] | None = None
+    completed_techs: list[str] = field(default_factory=list)
+    completed_civics: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -673,6 +713,15 @@ class VictoryPlayerProgress:
     # Space race
     spaceports: int = 0
     space_progress: str = ""  # e.g. "3/20"
+    is_met: bool = True
+    is_local: bool = False
+    foreign_tourists: int = 0
+    science_vp_per_turn: int = 0
+    original_capitals_held: int = 1
+    gold_balance: float = 0.0
+    faith_balance: float = 0.0
+    diplomatic_favor: int = 0
+    space_projects_done: int = 0
 
 
 @dataclass
@@ -819,6 +868,7 @@ class PolicySlot:
     )
     current_policy: str | None
     current_policy_name: str | None
+    description: str = ""
 
 
 @dataclass
@@ -829,6 +879,22 @@ class PolicyInfo:
     name: str
     description: str
     slot_type: str  # compatible slot type
+    is_slotted: bool = False
+
+
+@dataclass
+class GovernmentOption:
+    """An unlocked government type with slots, bonuses, and anarchy warning."""
+
+    government_type: str
+    index: int
+    name: str
+    is_current: bool
+    slots: list[str]
+    inherent_bonus: str = ""
+    accumulated_bonus: str = ""
+    tier: str = ""
+    anarchy_turns: int = 0
 
 
 @dataclass
@@ -839,6 +905,13 @@ class GovernmentStatus:
     government_type: str
     slots: list[PolicySlot] = field(default_factory=list)
     available_policies: list[PolicyInfo] = field(default_factory=list)
+    inherent_bonus: str = ""
+    accumulated_bonus: str = ""
+    policy_change_free: bool = False
+    unlock_policies_cost: int = 0
+    policy_change_made: bool = False
+    government_change_made: bool = False
+    can_change_government: bool = False
 
 
 @dataclass
@@ -864,6 +937,8 @@ class GovernorPromotion:
     description: str
     level: int = 0  # 0 = base ability, 1-3 = promotion tiers
     column: int = 0  # position in the promotion tree
+    prereqs: list[str] = field(default_factory=list)
+    era_required: str = ""
 
 
 @dataclass
@@ -878,6 +953,7 @@ class AppointedGovernor:
     turns_to_establish: int = 0
     available_promotions: list[GovernorPromotion] = field(default_factory=list)
     is_secret_society: bool = False
+    owned_promotions: list[GovernorPromotion] = field(default_factory=list)
 
 
 @dataclass
@@ -925,6 +1001,12 @@ class CityStateInfo:
     suzerain_id: int  # player ID of suzerain (-1 = none)
     suzerain_name: str  # "None" or civ name
     can_send_envoy: bool
+    quest: str = ""
+    suzerain_bonus: str = ""
+    suzerain_envoys: int = 0
+    rival_envoys: list[str] = field(default_factory=list)
+    levy_cost: int = 0
+    at_war: bool = False
 
 
 @dataclass
@@ -933,6 +1015,9 @@ class EnvoyStatus:
 
     tokens_available: int
     city_states: list[CityStateInfo] = field(default_factory=list)
+    influence_points: float = 0.0
+    influence_per_turn: float = 0.0
+    influence_threshold: int = 0
 
 
 @dataclass
@@ -953,6 +1038,7 @@ class PantheonStatus:
     current_belief_name: str | None
     faith_balance: float
     available_beliefs: list[BeliefInfo] = field(default_factory=list)
+    min_faith: int = 25
 
 
 @dataclass
@@ -991,6 +1077,7 @@ class DedicationStatus:
     selections_allowed: int
     active: list[str] = field(default_factory=list)
     choices: list[DedicationChoice] = field(default_factory=list)
+    turns_until_next_era: int = -1
 
 
 @dataclass
@@ -1082,6 +1169,9 @@ class GreatPersonInfo:
     faith_cost: int = 0  # faith patronize cost
     can_recruit: bool = False  # have enough GP points
     individual_id: int = 0  # GameInfo index for recruit/patronize actions
+    points_per_turn: float = 0.0
+    rival_progress: list[str] = field(default_factory=list)
+    reject_cost: int = 0
 
 
 @dataclass
@@ -1244,6 +1334,7 @@ class ReligionFoundingStatus:
     beliefs_by_class: dict[str, list[ReligionBeliefOption]] = field(
         default_factory=dict
     )
+    founded_religions: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -1254,6 +1345,10 @@ class CityReligionInfo:
     majority_religion: str  # display name or "none"
     population: int
     followers: dict[str, int]  # religion_name -> follower count
+    x: int = -1
+    y: int = -1
+    is_city_state: bool = False
+    pressure_per_turn: str = ""
 
 
 @dataclass

@@ -49,6 +49,8 @@ def narrate_overview(ov: lq.GameOverview) -> str:
         lines.append(
             f"Explored: {pct}% of land ({ov.explored_land}/{ov.total_land} tiles)"
         )
+    elif ov.explored_land > 0:
+        lines.append(f"Explored: {ov.explored_land} land tiles")
     if ov.religions_max > 0:
         if ov.our_religion:
             lines.append(
@@ -163,13 +165,23 @@ def narrate_units(
     lines = [f"{len(units)} units:"]
     for u in units:
         strength = ""
-        if u.combat_strength > 0:
-            strength = f" CS:{u.combat_strength}"
+        if u.combat_strength > 0 or u.ranged_strength > 0 or u.bombard_strength > 0:
+            s_parts = []
+            if u.combat_strength > 0:
+                s_parts.append(f"CS:{u.combat_strength}")
             if u.ranged_strength > 0:
-                strength += f" RS:{u.ranged_strength}"
+                s_parts.append(f"RS:{u.ranged_strength}")
+            if u.bombard_strength > 0:
+                s_parts.append(f"Bmb:{u.bombard_strength}")
+            strength = " " + " ".join(s_parts)
+        form_tag = f" [{u.formation}]" if u.formation else ""
         status = ""
         if u.health < u.max_health:
             status = f" [HP: {u.health}/{u.max_health}]"
+        if u.is_embarked:
+            status += " [EMBARKED]"
+        if u.fortify_turns > 0:
+            status += f" [FORTIFIED +{min(u.fortify_turns * 3, 6)}]"
         if u.moves_remaining < 0.01:
             status += " (no moves)"
         # Annotate traders on active routes
@@ -181,6 +193,7 @@ def narrate_units(
                 f" [ON ROUTE: {tr.route_origin} -> {tr.route_dest} ({route_type})]"
             )
         charges = f" charges:{u.build_charges}" if u.build_charges > 0 else ""
+        xp_str = f" xp:{u.xp}/{u.xp_needed}" if u.xp_needed > 0 else ""
         religion_flag = ""
         if u.religion:
             short = u.religion.replace("RELIGION_", "")
@@ -189,16 +202,22 @@ def narrate_units(
         upgrade_flag = ""
         if u.can_upgrade:
             upgrade_flag = f" **CAN UPGRADE to {u.upgrade_target} ({u.upgrade_cost}g)**"
+        elif u.upgrade_target:
+            upgrade_flag = f" (upgrades to {u.upgrade_target})"
         moves_disp = (
             f"{int(u.moves_remaining)}/{int(u.max_moves)}"
             if u.moves_remaining == int(u.moves_remaining)
             else f"{u.moves_remaining:.1f}/{int(u.max_moves)}"
         )
         lines.append(
-            f"  {u.name} ({u.unit_type}) at ({u.x},{u.y}) —{strength} "
-            f"moves {moves_disp}{charges}{religion_flag}{status}{route_flag}{promo_flag}{upgrade_flag} "
+            f"  {u.name} ({u.unit_type}){form_tag} at ({u.x},{u.y}) —{strength} "
+            f"moves {moves_disp}{charges}{xp_str}{religion_flag}{status}{route_flag}{promo_flag}{upgrade_flag} "
             f"[id:{u.unit_id}, idx:{u.unit_index}]"
         )
+        if u.owned_promotions:
+            lines.append(f"    Promotions: {', '.join(u.owned_promotions)}")
+        if u.gp_ability:
+            lines.append(f"    GP Ability: {u.gp_ability}")
         if u.targets:
             for t in u.targets:
                 lines.append(f"    >> CAN ATTACK: {t}")
@@ -356,12 +375,31 @@ def narrate_cities(
             growth_str = f"{c.food_stored:.0f}/{c.growth_threshold} food ({c.turns_to_grow}t, {c.food_surplus:+.1f}/t)"
         else:
             growth_str = f"{c.food_stored:.0f}/{c.growth_threshold} food ({c.turns_to_grow}t, {c.food_surplus:+.1f}/t)"
+        cap_tag = " [CAPITAL]" if c.is_capital else ""
+        siege_tag = " !! UNDER SIEGE" if c.is_under_siege else ""
+        am_net = c.amenities - c.amenities_needed
+        am_str = (
+            f"{c.amenities}/{c.amenities_needed} ({am_net:+d})"
+            if c.amenities_needed > 0
+            else f"{c.amenities} ({am_net:+d})"
+        )
+        extras = []
+        if c.governor_name:
+            extras.append(f"Gov:{c.governor_name}")
+        if c.yield_focus:
+            extras.append(f"Focus:{c.yield_focus}")
+        if c.power_required > 0:
+            extras.append(
+                f"Power:{'OK' if c.is_powered else 'UNPOWERED'}({c.power_required})"
+            )
+        extra_str = (" | " + " ".join(extras)) if extras else ""
         lines.append(
-            f"  {c.name} (pop {c.population}) at ({c.x},{c.y}) — "
-            f"Food {c.food:.0f} Prod {c.production:.0f} Gold {c.gold:.0f} "
-            f"Sci {c.science:.0f} Cul {c.culture:.0f} | "
-            f"Housing {c.housing:.0f} Amenities {c.amenities} | "
-            f"Growth: {growth_str} | {prod_str}{defense}{loyalty_str} "
+            f"  {c.name}{cap_tag} (pop {c.population}) at ({c.x},{c.y}) — "
+            f"Food {c.food:.1f} Prod {c.production:.1f} Gold {c.gold:.1f} "
+            f"Sci {c.science:.1f} Cul {c.culture:.1f} Faith {c.faith:.1f} | "
+            f"Housing {c.housing:.0f} Amenities {am_str} | "
+            f"Districts {c.specialty_districts_built}/{c.specialty_districts_cap} | "
+            f"Growth: {growth_str} | {prod_str}{defense}{siege_tag}{loyalty_str}{extra_str} "
             f"[id:{c.city_id}]"
         )
         # Growth warnings
@@ -401,13 +439,11 @@ def narrate_cities(
                 " (repair via set_city_production)"
             )
         if c.pillaged_improvements:
-            pill_imps = [p.split("@")[0] for p in c.pillaged_improvements]
             lines.append(
-                f"    !! PILLAGED TILES: {', '.join(pill_imps)} (send builder to repair)"
+                f"    !! PILLAGED TILES: {', '.join(c.pillaged_improvements)} (send builder to repair)"
             )
         if c.unimproved_resources:
-            res_names = [r.split("@")[0] for r in c.unimproved_resources]
-            lines.append(f"    Needs builder: {', '.join(res_names)} (unimproved)")
+            lines.append(f"    Needs builder: {', '.join(c.unimproved_resources)} (unimproved)")
     if distances:
         lines.append("")
         lines.append("City Distances:")
@@ -465,12 +501,29 @@ def narrate_city_production(options: list[lq.ProductionOption]) -> str:
 
     def _fmt(o: lq.ProductionOption) -> str:
         t = f", {o.turns} turns" if o.turns > 0 else ""
-        buy = f", buy: {o.gold_cost}g" if o.gold_cost > 0 else ""
-        tag = " [REPAIR]" if o.is_repair else ""
+        buy_parts = []
+        if o.gold_cost > 0:
+            buy_parts.append(f"{o.gold_cost}g")
+        if o.faith_cost > 0:
+            buy_parts.append(f"{o.faith_cost}f")
+        buy = f", buy: {' / '.join(buy_parts)}" if buy_parts else ""
+        tag = " [REPAIR]" if o.is_repair else (" [FAITH ONLY]" if o.faith_only else "")
+        prog = f" [{o.progress_pct}% done]" if o.progress_pct > 0 else ""
+        form = ""
+        if o.can_corps or o.can_army:
+            f_list = []
+            if o.can_corps:
+                f_list.append("Corps")
+            if o.can_army:
+                f_list.append("Army")
+            form = f" [can train {'/'.join(f_list)}]"
+        detail = f" — {o.details}" if o.details else ""
         coords = ""
         if o.is_repair and o.repair_x is not None:
             coords = f" at ({o.repair_x},{o.repair_y})"
-        return f"  {o.item_name}{tag}{coords} (cost {o.cost}{t}{buy})"
+        if o.faith_only:
+            return f"  {o.item_name}{tag} (faith: {o.faith_cost}f){detail}"
+        return f"  {o.item_name}{tag}{coords} (cost {o.cost}{t}{buy}){prog}{form}{detail}"
 
     lines = []
     if units:
@@ -530,6 +583,22 @@ def narrate_map(tiles: list[lq.TileInfo]) -> str:
             parts.append(f"({route_name})")
         if t.district:
             parts.append(f"[{t.district.replace('DISTRICT_', '')}]")
+        if t.wonder:
+            w_label = t.wonder.replace("BUILDING_", "")
+            w_state = "" if t.wonder_complete else " (under construction)"
+            parts.append(f"[Wonder:{w_label}{w_state}]")
+        if t.is_cliff:
+            parts.append("Cliffs")
+        if t.is_submerged:
+            parts.append("SUBMERGED")
+        elif t.is_flooded:
+            parts.append("FLOODED")
+        elif t.lowland_level >= 0:
+            parts.append(f"Lowland({t.lowland_level + 1}m)")
+        if t.appeal is not None:
+            parts.append(f"App:{t.appeal:+d}")
+        if t.continent:
+            parts.append(f"Cont:{t.continent}")
         if t.yields:
             f, p, g = t.yields[0], t.yields[1], t.yields[2]
             yield_str = f"F:{f} P:{p}"
@@ -855,28 +924,43 @@ def narrate_tech_civics(tc: lq.TechCivicStatus) -> str:
         lines.append(f"Civic: {tc.current_civic} ({tc.current_civic_turns} turns)")
     else:
         lines.append("No civic being progressed!")
+    if tc.completed_techs:
+        lines.append(f"Completed techs ({len(tc.completed_techs)}): {', '.join(tc.completed_techs)}")
+    if tc.completed_civics:
+        lines.append(f"Completed civics ({len(tc.completed_civics)}): {', '.join(tc.completed_civics)}")
     if tc.available_techs:
         lines.append("\nAvailable techs:")
         for t in sorted(tc.available_techs, key=lambda x: x.turns):
-            boost_str = " BOOSTED" if t.boosted else ""
-            boost_desc = f" [Boost: {t.boost_desc}]" if t.boost_desc else ""
+            boost_str = f" BOOSTED({t.boost_pct}%)" if t.boosted else ""
+            boost_desc = (
+                f" [Eureka ({t.boost_pct}%): {t.boost_desc}]"
+                if (t.boost_desc and not t.boosted)
+                else ""
+            )
             unlocks = f" -> {t.unlocks}" if t.unlocks else ""
             era_str = f" [{t.era.replace('ERA_', '')}]" if t.era else ""
             prereq_str = f" (needs: {t.prereqs})" if t.prereqs else ""
-            flag = " !! GRAB THIS" if t.turns <= 2 else ""
+            flag = " !! GRAB THIS" if 0 <= t.turns <= 2 else ""
+            cost_str = f"cost {t.cost}, " if t.cost > 0 else ""
             lines.append(
-                f"  {t.name} ({t.tech_type}){era_str} — {t.progress_pct}%, {t.turns} turns{boost_str}{boost_desc}{unlocks}{prereq_str}{flag}"
+                f"  {t.name} ({t.tech_type}){era_str} — {cost_str}{t.progress_pct}%, {t.turns} turns{boost_str}{boost_desc}{unlocks}{prereq_str}{flag}"
             )
     if tc.available_civics:
         lines.append("\nAvailable civics:")
         for c in sorted(tc.available_civics, key=lambda x: x.turns):
-            boost_str = " BOOSTED" if c.boosted else ""
-            boost_desc = f" [Boost: {c.boost_desc}]" if c.boost_desc else ""
+            boost_str = f" BOOSTED({c.boost_pct}%)" if c.boosted else ""
+            boost_desc = (
+                f" [Inspiration ({c.boost_pct}%): {c.boost_desc}]"
+                if (c.boost_desc and not c.boosted)
+                else ""
+            )
+            unlocks = f" -> {c.unlocks}" if c.unlocks else ""
             era_str = f" [{c.era.replace('ERA_', '')}]" if c.era else ""
             prereq_str = f" (needs: {c.prereqs})" if c.prereqs else ""
-            flag = " !! GRAB THIS" if c.turns <= 2 else ""
+            flag = " !! GRAB THIS" if 0 <= c.turns <= 2 else ""
+            cost_str = f"cost {c.cost}, " if c.cost > 0 else ""
             lines.append(
-                f"  {c.name} ({c.civic_type}){era_str} — {c.progress_pct}%, {c.turns} turns{boost_str}{boost_desc}{prereq_str}{flag}"
+                f"  {c.name} ({c.civic_type}){era_str} — {cost_str}{c.progress_pct}%, {c.turns} turns{boost_str}{boost_desc}{unlocks}{prereq_str}{flag}"
             )
     era_order = [
         "ERA_ANCIENT",
@@ -897,8 +981,14 @@ def narrate_tech_civics(tc: lq.TechCivicStatus) -> str:
         for lt in tc.locked_techs:
             era = lt.era or "UNKNOWN"
             boost = " BOOSTED" if lt.boosted else ""
-            boost_desc = f" [Boost: {lt.boost_desc}]" if lt.boost_desc else ""
-            line = f"  {lt.name} ({lt.tech_type}) — needs: {', '.join(lt.missing_prereqs)}{boost}{boost_desc}"
+            boost_desc = (
+                f" [Eureka: {lt.boost_desc}]"
+                if (lt.boost_desc and not lt.boosted)
+                else ""
+            )
+            cost_str = f" [cost {lt.cost}]" if lt.cost > 0 else ""
+            unlock_str = f" -> {lt.unlocks}" if lt.unlocks else ""
+            line = f"  {lt.name} ({lt.tech_type}){cost_str} — needs: {', '.join(lt.missing_prereqs)}{boost}{boost_desc}{unlock_str}"
             by_era.setdefault(era, []).append(line)
         for era in sorted(by_era, key=lambda e: era_rank.get(e, 99)):
             label = era.replace("ERA_", "")
@@ -911,8 +1001,14 @@ def narrate_tech_civics(tc: lq.TechCivicStatus) -> str:
         for lc in tc.locked_civics:
             era = lc.era or "UNKNOWN"
             boost = " BOOSTED" if lc.boosted else ""
-            boost_desc = f" [Boost: {lc.boost_desc}]" if lc.boost_desc else ""
-            line = f"  {lc.name} ({lc.civic_type}) — needs: {', '.join(lc.missing_prereqs)}{boost}{boost_desc}"
+            boost_desc = (
+                f" [Inspiration: {lc.boost_desc}]"
+                if (lc.boost_desc and not lc.boosted)
+                else ""
+            )
+            cost_str = f" [cost {lc.cost}]" if lc.cost > 0 else ""
+            unlock_str = f" -> {lc.unlocks}" if lc.unlocks else ""
+            line = f"  {lc.name} ({lc.civic_type}){cost_str} — needs: {', '.join(lc.missing_prereqs)}{boost}{boost_desc}{unlock_str}"
             by_era_c.setdefault(era, []).append(line)
         for era in sorted(by_era_c, key=lambda e: era_rank.get(e, 99)):
             label = era.replace("ERA_", "")
@@ -1096,14 +1192,31 @@ def narrate_test_trade(result: lq.TestTradeResult) -> str:
 
 def narrate_policies(gov: lq.GovernmentStatus) -> str:
     lines = [f"Government: {gov.government_name} ({gov.government_type})"]
+    if gov.inherent_bonus:
+        lines.append(f"  Inherent bonus: {gov.inherent_bonus}")
+    if gov.accumulated_bonus:
+        lines.append(f"  Legacy bonus: {gov.accumulated_bonus}")
+    if gov.policy_change_made:
+        lines.append("  Policy swap status: ALREADY CHANGED this turn")
+    elif gov.policy_change_free:
+        lines.append("  Policy swap status: FREE this turn")
+    elif gov.unlock_policies_cost > 0:
+        lines.append(
+            f"  Policy swap status: LOCKED (unlocking costs {gov.unlock_policies_cost} gold)"
+        )
+    if gov.can_change_government and not gov.government_change_made:
+        lines.append(
+            "  Government change available — call get_governments() to compare options."
+        )
 
     if gov.slots:
         lines.append(f"\n{len(gov.slots)} policy slots:")
         for s in gov.slots:
             slot_label = s.slot_type.replace("SLOT_", "").title()
             if s.current_policy:
+                desc_str = f" — {s.description}" if s.description else ""
                 lines.append(
-                    f"  Slot {s.slot_index} ({slot_label}): {s.current_policy_name} ({s.current_policy})"
+                    f"  Slot {s.slot_index} ({slot_label}): {s.current_policy_name} ({s.current_policy}){desc_str}"
                 )
             else:
                 lines.append(f"  Slot {s.slot_index} ({slot_label}): EMPTY")
@@ -1112,24 +1225,54 @@ def narrate_policies(gov: lq.GovernmentStatus) -> str:
         by_type: dict[str, list[lq.PolicyInfo]] = {}
         for p in gov.available_policies:
             by_type.setdefault(p.slot_type, []).append(p)
-        lines.append("\nAvailable policies:")
+        lines.append("\nAll unlocked policies:")
         for slot_type in [
             "SLOT_MILITARY",
             "SLOT_ECONOMIC",
             "SLOT_DIPLOMATIC",
             "SLOT_WILDCARD",
+            "SLOT_GREAT_PERSON",
         ]:
             policies = by_type.get(slot_type, [])
             if policies:
                 label = slot_type.replace("SLOT_", "").title()
                 lines.append(f"  {label}:")
                 for p in policies:
-                    lines.append(f"    {p.name} ({p.policy_type}): {p.description}")
+                    tag = " [SLOTTED]" if p.is_slotted else ""
+                    lines.append(f"    {p.name} ({p.policy_type}){tag}: {p.description}")
 
     lines.append(
         "\nUse set_policies with slot assignments, e.g. '0=POLICY_AGOGE,1=POLICY_URBAN_PLANNING'"
     )
     lines.append("Wildcard slots can accept any policy type.")
+    return "\n".join(lines)
+
+
+def narrate_governments(govs: list[lq.GovernmentOption]) -> str:
+    if not govs:
+        return "No unlocked governments found."
+    lines = [f"Unlocked Governments ({len(govs)}):"]
+    for g in govs:
+        cur_tag = " [CURRENT]" if g.is_current else ""
+        tier_tag = f" ({g.tier.replace('GOVERNMENT_', '').replace('_', ' ').title()})" if g.tier else ""
+        # Summarize slot counts e.g. 2M/1E/1D/2W
+        counts: dict[str, int] = {}
+        for s in g.slots:
+            short = s.replace("SLOT_", "").title()
+            counts[short] = counts.get(short, 0) + 1
+        slot_summary = ", ".join(f"{cnt} {k}" for k, cnt in counts.items())
+        anarchy_warn = (
+            f" !! ANARCHY WARNING: {g.anarchy_turns} turns (previously adopted)"
+            if g.anarchy_turns > 0
+            else ""
+        )
+        lines.append(f"\n  {g.name} ({g.government_type}){tier_tag}{cur_tag}{anarchy_warn}")
+        lines.append(f"    Slots ({len(g.slots)}): {slot_summary}")
+        if g.inherent_bonus:
+            lines.append(f"    Inherent: {g.inherent_bonus}")
+        if g.accumulated_bonus:
+            lines.append(f"    Legacy: {g.accumulated_bonus}")
+    lines.append("\nUse change_government(government_type) to switch.")
     return "\n".join(lines)
 
 
@@ -1169,11 +1312,20 @@ def narrate_governors(gov: lq.GovernorStatus) -> str:
                 )
             else:
                 lines.append(f"  {g.name} ({g.governor_type}) — Unassigned")
+            if g.owned_promotions:
+                owned_str = ", ".join(f"{p.name} ({p.promotion_type})" for p in g.owned_promotions)
+                lines.append(f"    Owned promotions: {owned_str}")
             if g.available_promotions:
                 lines.append("    Available promotions:")
-                for p in g.available_promotions:
+                for p in sorted(g.available_promotions, key=lambda x: (x.level, x.column)):
+                    pre = f" [requires: {', '.join(p.prereqs)}]" if p.prereqs else ""
+                    era = (
+                        f" [unlocks in {p.era_required.replace('ERA_', '').title()} Era]"
+                        if p.era_required
+                        else ""
+                    )
                     lines.append(
-                        f"      {p.name} ({p.promotion_type}): {p.description}"
+                        f"      L{p.level} {p.name} ({p.promotion_type}){pre}{era}: {p.description}"
                     )
 
     if gov.available_to_appoint:
@@ -1212,21 +1364,35 @@ def narrate_unit_promotions(status: lq.UnitPromotionStatus) -> str:
 
 
 def narrate_city_states(status: lq.EnvoyStatus) -> str:
-    lines = [f"Envoy tokens available: {status.tokens_available}"]
+    inf_str = (
+        f" | Influence: {status.influence_points:.0f}/{status.influence_threshold} (+{status.influence_per_turn:.1f}/t)"
+        if status.influence_threshold > 0
+        else ""
+    )
+    lines = [f"Envoy tokens available: {status.tokens_available}{inf_str}"]
     if not status.city_states:
         lines.append("No known city-states.")
     else:
         lines.append(f"\n{len(status.city_states)} known city-states:")
         for cs in status.city_states:
-            suz = f" (Suzerain: {cs.suzerain_name})" if cs.suzerain_id >= 0 else ""
+            suz_cnt = f" ({cs.suzerain_envoys} envoys)" if cs.suzerain_envoys > 0 else ""
+            suz = f" | Suzerain: {cs.suzerain_name}{suz_cnt}" if cs.suzerain_id >= 0 else ""
+            war = " **AT WAR**" if cs.at_war else ""
             can = (
                 " [can send]"
                 if cs.can_send_envoy and status.tokens_available > 0
                 else ""
             )
+            levy = f" | Levy: {cs.levy_cost}g" if cs.levy_cost > 0 else ""
             lines.append(
-                f"  {cs.name} ({cs.city_state_type}) — {cs.envoys_sent} envoys{suz}{can} [player {cs.player_id}]"
+                f"  {cs.name} ({cs.city_state_type}) — our envoys: {cs.envoys_sent}{suz}{war}{can}{levy} [player {cs.player_id}]"
             )
+            if cs.quest:
+                lines.append(f"    Quest: {cs.quest}")
+            if cs.rival_envoys:
+                lines.append(f"    Met rival envoys: {', '.join(cs.rival_envoys)}")
+            if cs.suzerain_bonus:
+                lines.append(f"    Suzerain bonus: {cs.suzerain_bonus}")
     if status.tokens_available > 0:
         lines.append("\nUse send_envoy(player_id) to send an envoy.")
     return "\n".join(lines)
@@ -1240,12 +1406,18 @@ def narrate_pantheon_status(status: lq.PantheonStatus) -> str:
         )
         lines.append(f"Faith: {status.faith_balance:.0f}")
     else:
-        lines.append(f"No pantheon selected. Faith: {status.faith_balance:.0f}")
+        lines.append(
+            f"No pantheon selected. Faith: {status.faith_balance:.0f}/{status.min_faith} needed"
+        )
         if status.available_beliefs:
             lines.append(f"\n{len(status.available_beliefs)} available beliefs:")
             for b in status.available_beliefs:
                 lines.append(f"  {b.name} ({b.belief_type}): {b.description}")
             lines.append("\nUse choose_pantheon(belief_type) to found a pantheon.")
+        elif status.faith_balance < status.min_faith:
+            lines.append(
+                f"Need {status.min_faith - status.faith_balance:.0f} more faith before pantheon selection opens."
+            )
         else:
             lines.append("No beliefs available (all taken or insufficient faith).")
     return "\n".join(lines)
@@ -1280,6 +1452,10 @@ def narrate_religion_founding_status(status: lq.ReligionFoundingStatus) -> str:
                 "\nUse found_religion(religion_type, follower_belief, founder_belief) "
                 "after your Great Prophet has activated on a Holy Site."
             )
+    if status.founded_religions:
+        lines.append(f"\nWorld Religions ({len(status.founded_religions)}):")
+        for fr in status.founded_religions:
+            lines.append(f"  {fr}")
     return "\n".join(lines)
 
 
@@ -1295,8 +1471,13 @@ def narrate_dedications(status: lq.DedicationStatus) -> str:
         7: "Information",
     }
     era_name = era_names.get(status.era, f"Era {status.era}")
+    cd_str = (
+        f" | Next era in: {status.turns_until_next_era} turns"
+        if status.turns_until_next_era > 0
+        else ""
+    )
     lines = [
-        f"{status.age_type} Age — {era_name} Era",
+        f"{status.age_type} Age — {era_name} Era{cd_str}",
         f"Era Score: {status.era_score} (Dark: {status.dark_threshold}, Golden: {status.golden_threshold})",
     ]
     if status.active:
@@ -1392,9 +1573,12 @@ def narrate_great_people(gp: list[lq.GreatPersonInfo]) -> str:
         return "No Great People in timeline."
     lines = [f"{len(gp)} Great People:"]
     for g in gp:
-        progress = f"{g.player_points}/{g.cost}"
+        rate_str = f" (+{g.points_per_turn:.1f}/t)" if g.points_per_turn > 0 else ""
+        progress = f"{g.player_points}/{g.cost}{rate_str}"
         recruit_tag = " [CAN RECRUIT]" if g.can_recruit else ""
         entry = f"  {g.class_name}: {g.individual_name} ({g.era_name}) — {g.claimant} — your points: {progress}{recruit_tag}"
+        if g.rival_progress:
+            entry += f"\n    Rivals: {', '.join(g.rival_progress)}"
         if g.ability:
             entry += f"\n    Ability: {g.ability}"
         # Show patronize costs (skip INT_MAX values which mean unavailable)
@@ -1405,6 +1589,8 @@ def narrate_great_people(gp: list[lq.GreatPersonInfo]) -> str:
             costs.append(f"{g.faith_cost}f")
         if costs:
             entry += f"\n    Patronize: {' / '.join(costs)}"
+        if g.reject_cost > 0:
+            entry += f" | Pass cost: {g.reject_cost} GP pts"
         entry += f"\n    (individual_id: {g.individual_id})"
         lines.append(entry)
     return "\n".join(lines)
@@ -1462,14 +1648,17 @@ def narrate_religion_status(rs: lq.ReligionStatus) -> str:
             by_civ.setdefault(c.civ_name, []).append(c)
         lines.append("")
         for civ_name, cities in by_civ.items():
-            lines.append(f"{civ_name}:")
+            cs_tag = " [City-State]" if any(c.is_city_state for c in cities) else ""
+            lines.append(f"{civ_name}{cs_tag}:")
             for c in cities:
                 follower_str = ""
                 if c.followers:
                     parts = [f"{name}:{count}" for name, count in c.followers.items()]
                     follower_str = f" ({', '.join(parts)})"
+                coord_str = f" at ({c.x},{c.y})" if c.x >= 0 and c.y >= 0 else ""
+                press_str = f" [pressure: {c.pressure_per_turn}]" if c.pressure_per_turn else ""
                 lines.append(
-                    f"  {c.city_name} (pop {c.population}) — {c.majority_religion}{follower_str}"
+                    f"  {c.city_name}{coord_str} (pop {c.population}) — {c.majority_religion}{follower_str}{press_str}"
                 )
     return "\n".join(lines)
 
@@ -1715,22 +1904,30 @@ def narrate_victory_progress(vp: lq.VictoryProgress) -> str:
             lines.append(f"Disabled: {', '.join(disabled)}")
     lines.append("")
 
-    # Find our player (player_id 0 typically, or first non-Unmet)
-    us = next((p for p in vp.players if p.name != "Unmet"), None)
+    # Find our player (prefer explicit is_local flag, fallback to first met player)
+    us = next((p for p in vp.players if p.is_local), None) or next(
+        (p for p in vp.players if p.is_met and not p.name.startswith("Unmet")), None
+    )
+    met_players = [p for p in vp.players if p.is_met]
+    total_majors = len(vp.players)
 
     # --- Science Victory ---
     if all_enabled or "VICTORY_TECHNOLOGY" in ev:
-        lines.append("SCIENCE VICTORY (launch 4 space projects = 50 VP)")
+        lines.append("SCIENCE VICTORY (complete 4 space milestones + reach exoplanet light-years)")
         sci_sorted = sorted(
-            vp.players, key=lambda p: (p.science_vp, p.techs_researched), reverse=True
+            vp.players,
+            key=lambda p: (p.science_vp, p.space_projects_done, p.techs_researched),
+            reverse=True,
         )
-        for p in sci_sorted:
+        for rank, p in enumerate(sci_sorted, 1):
             marker = " <--" if us and p.player_id == us.player_id else ""
-            sp_info = ""
-            if p.spaceports > 0 or p.space_progress:
-                sp_info = f" | {p.spaceports} spaceport(s) [{p.space_progress}]"
+            ly_rate = f" (+{p.science_vp_per_turn} ly/t)" if p.science_vp_per_turn > 0 else ""
+            sp_info = (
+                f" | {p.spaceports} spaceport(s)" if (us and p.player_id == us.player_id and p.spaceports > 0) else ""
+            )
+            ms_info = f" | {p.space_projects_done}/4 milestones" if p.space_projects_done > 0 else ""
             lines.append(
-                f"  {p.name}: {p.science_vp}/{p.science_vp_needed} VP | {p.techs_researched} techs{sp_info}{marker}"
+                f"  #{rank} {p.name}: {p.science_vp}/{p.science_vp_needed} ly{ly_rate}{ms_info} | {p.techs_researched} techs{sp_info}{marker}"
             )
 
         if vp.space_projects:
@@ -1750,7 +1947,7 @@ def narrate_victory_progress(vp: lq.VictoryProgress) -> str:
                 if sp.status == "building":
                     detail += f" -- {sp.progress_pct}% ({sp.turns_remaining} turns) in {sp.city_name}"
                 if sp.status == "unlocked":
-                    detail += " -- tech done, but need to complete prior projects first or build a Spaceport"
+                    detail += " -- tech done, need Spaceport or prior space project"
                 if sp.status == "locked":
                     tech_status = "HAVE" if sp.has_tech else "NEED"
                     tech_name = (
@@ -1764,28 +1961,47 @@ def narrate_victory_progress(vp: lq.VictoryProgress) -> str:
     # --- Domination Victory ---
     if all_enabled or "VICTORY_CONQUEST" in ev:
         lines.append("")
-        lines.append("DOMINATION (own all original capitals)")
-        for p in vp.players:
+        lines.append(f"DOMINATION (control all {total_majors} original capitals)")
+        dom_sorted = sorted(
+            vp.players,
+            key=lambda p: (p.original_capitals_held, p.military_strength),
+            reverse=True,
+        )
+        for rank, p in enumerate(dom_sorted, 1):
             holds = vp.capitals_held.get(p.name, True)
             status = "holds own capital" if holds else "CAPITAL LOST"
+            mil_str = f" | military {p.military_strength}" if p.is_met else ""
             marker = " <--" if us and p.player_id == us.player_id else ""
             lines.append(
-                f"  {p.name}: {status} | military {p.military_strength}{marker}"
+                f"  #{rank} {p.name}: {p.original_capitals_held}/{total_majors} original capitals ({status}){mil_str}{marker}"
             )
 
     # --- Culture Victory ---
     if all_enabled or "VICTORY_CULTURE" in ev:
         lines.append("")
-        lines.append("CULTURE (your tourists > every civ's domestic tourists)")
+        lines.append("CULTURE (your TOTAL foreign tourists > every rival's domestic tourists)")
+        rivals = [p for p in vp.players if not (us and p.player_id == us.player_id)]
+        highest_rival_dom = max((p.staycationers for p in rivals), default=0)
         if us:
-            lines.append(f"  Our domestic tourists: {us.staycationers}")
-            for name, our_tourists in vp.our_tourists_from.items():
-                their_dom = vp.their_staycationers.get(name, 0)
-                gap = their_dom - our_tourists
-                status = "DOMINANT" if gap <= 0 else f"need {gap} more"
-                lines.append(
-                    f"  vs {name}: {our_tourists}/{their_dom} tourists ({status})"
-                )
+            needed = highest_rival_dom + 1 if rivals else 1
+            lines.append(
+                f"  Our progress: {us.foreign_tourists}/{needed} foreign tourists (tourism: {us.tourism}/t, our domestic: {us.staycationers})"
+            )
+        cul_sorted = sorted(
+            vp.players,
+            key=lambda p: (p.foreign_tourists, p.tourism, p.staycationers),
+            reverse=True,
+        )
+        for rank, p in enumerate(cul_sorted, 1):
+            marker = " <--" if us and p.player_id == us.player_id else ""
+            from_them = (
+                f" | visiting us from them: {vp.our_tourists_from.get(p.name, 0)}"
+                if (p.is_met and not (us and p.player_id == us.player_id))
+                else ""
+            )
+            lines.append(
+                f"  #{rank} {p.name}: {p.foreign_tourists} foreign | {p.staycationers} domestic | {p.tourism} tourism/t{from_them}{marker}"
+            )
 
     # --- Religious Victory ---
     if all_enabled or "VICTORY_RELIGIOUS" in ev:
@@ -1795,7 +2011,7 @@ def narrate_victory_progress(vp: lq.VictoryProgress) -> str:
             if vp.religions_max > 0
             else ""
         )
-        lines.append(f"RELIGION (your religion majority in all civs{slots_str})")
+        lines.append(f"RELIGION (your religion majority in all {total_majors} civs{slots_str})")
         for p in vp.players:
             rel = vp.religion_majority.get(p.name, "none")
             rel_short = (
@@ -1817,53 +2033,36 @@ def narrate_victory_progress(vp: lq.VictoryProgress) -> str:
         lines.append("")
         lines.append("DIPLOMATIC (20 VP from World Congress)")
         diplo_sorted = sorted(vp.players, key=lambda p: p.diplomatic_vp, reverse=True)
-        for p in diplo_sorted:
+        for rank, p in enumerate(diplo_sorted, 1):
             marker = " <--" if us and p.player_id == us.player_id else ""
-            lines.append(f"  {p.name}: {p.diplomatic_vp}/20 VP{marker}")
+            lines.append(f"  #{rank} {p.name}: {p.diplomatic_vp}/20 VP{marker}")
 
     # --- Score Victory (always shown as fallback context) ---
     lines.append("")
-    lines.append("SCORE (highest at turn 500)")
+    lines.append("SCORE (World Rankings overall)")
     score_sorted = sorted(vp.players, key=lambda p: p.score, reverse=True)
-    for p in score_sorted:
+    for rank, p in enumerate(score_sorted, 1):
         marker = " <--" if us and p.player_id == us.player_id else ""
-        lines.append(f"  {p.name}: {p.score}{marker}")
+        lines.append(f"  #{rank} {p.name}: {p.score}{marker}")
 
-    # --- Rival Intelligence (met civs only) ---
+    # --- HUD Ribbon Intelligence (met civs only — exact 1:1 with in-game HUD Ribbon) ---
     lines.append("")
-    lines.append("RIVAL INTELLIGENCE (met civilizations)")
-    for p in sorted(vp.players, key=lambda p: p.score, reverse=True):
-        marker = " <--" if us and p.player_id == us.player_id else ""
-        lines.append(
-            f"  {p.name}: {p.num_cities} cities | "
-            f"Sci {p.science_yield:.0f} Cul {p.culture_yield:.0f} Gold {p.gold_yield:+.0f} | "
-            f"Mil {p.military_strength}{marker}"
-        )
-
-    # --- Demographics (met civilizations only) ---
-    if vp.demographics:
-        lines.append("")
-        if len(vp.players) <= 1:
-            lines.append("DEMOGRAPHICS (met civilizations — no rivals met yet)")
-        else:
-            lines.append(f"DEMOGRAPHICS (met civilizations: {len(vp.players)})")
-            label_map = {
-                "Population": "Population",
-                "Soldiers": "Soldiers",
-                "CropYield": "Crop Yield",
-                "GNP": "GNP",
-                "Land": "Land",
-                "Goods": "Goods",
-            }
-            for key in ["Population", "Soldiers", "CropYield", "GNP", "Land", "Goods"]:
-                d = vp.demographics.get(key)
-                if d:
-                    label = label_map.get(key, key)
-                    lines.append(
-                        f"  {label:12s} Rank {d.rank} | "
-                        f"Ours: {d.value:.0f} | Best: {d.best:.0f} | "
-                        f"Avg: {d.average:.1f} | Worst: {d.worst:.0f}"
-                    )
+    if len(met_players) <= 1:
+        lines.append("HUD RIBBON (no rival civilizations met yet)")
+    else:
+        lines.append(f"HUD RIBBON (met civilizations: {len(met_players)}/{total_majors})")
+        for p in sorted(met_players, key=lambda p: p.score, reverse=True):
+            marker = " <--" if us and p.player_id == us.player_id else ""
+            city_lbl = (
+                f"{p.num_cities} cities"
+                if (us and p.player_id == us.player_id)
+                else f"{p.num_cities} revealed cities"
+            )
+            lines.append(
+                f"  {p.name}: Score {p.score} | Sci {p.science_yield:.1f} Cul {p.culture_yield:.1f} | "
+                f"Mil {p.military_strength} | Gold {p.gold_balance:.0f} ({p.gold_yield:+.0f}/t) | "
+                f"Faith {p.faith_balance:.0f} | Favor {p.diplomatic_favor} | {city_lbl}{marker}"
+            )
 
     # --- Victory Path Assessment ---
     if us:
@@ -1871,27 +2070,27 @@ def narrate_victory_progress(vp: lq.VictoryProgress) -> str:
         lines.append("VICTORY ASSESSMENT")
         assessments: list[tuple[str, int, str]] = []  # (type, viability 0-100, reason)
 
-        # Science: assess by tech count relative to met leaders and science VP progress
+        # Science: assess by tech count relative to World Rankings leader and science VP progress
         if all_enabled or "VICTORY_TECHNOLOGY" in ev:
             sci_leader = max(vp.players, key=lambda p: p.techs_researched)
             sci_gap = sci_leader.techs_researched - us.techs_researched
             best_label = (
-                f"best known: {sci_leader.name} ({sci_leader.techs_researched})"
+                f"leader: {sci_leader.name} ({sci_leader.techs_researched})"
             )
             if us.science_vp > 0:
                 assessments.append(
                     (
                         "Science",
                         80,
-                        f"Space race started ({us.science_vp}/{us.science_vp_needed} VP)",
+                        f"Exoplanet launched ({us.science_vp}/{us.science_vp_needed} ly)",
                     )
                 )
-            elif len(vp.players) <= 1:
+            elif sci_gap <= 0:
                 assessments.append(
                     (
                         "Science",
-                        50,
-                        f"No rivals met yet ({us.techs_researched} techs researched)",
+                        70,
+                        f"Tech leader ({us.techs_researched} techs)",
                     )
                 )
             elif sci_gap <= 5:
@@ -1913,18 +2112,13 @@ def narrate_victory_progress(vp: lq.VictoryProgress) -> str:
 
         # Domination: check our military vs met civs only
         if all_enabled or "VICTORY_CONQUEST" in ev:
-            soldiers_demo = vp.demographics.get("Soldiers")
             our_holds = vp.capitals_held.get(us.name, True)
-            best_mil = (
-                soldiers_demo.best
-                if soldiers_demo
-                else max(p.military_strength for p in vp.players)
-            )
+            best_mil = max((p.military_strength for p in met_players), default=us.military_strength)
             if not our_holds:
                 assessments.append(
                     ("Domination", 5, "CAPITAL LOST — defensive priority!")
                 )
-            elif len(vp.players) <= 1:
+            elif len(met_players) <= 1:
                 assessments.append(
                     (
                         "Domination",
@@ -1933,16 +2127,12 @@ def narrate_victory_progress(vp: lq.VictoryProgress) -> str:
                     )
                 )
             elif us.military_strength >= best_mil * 0.8:
-                rivals_with_caps = sum(
-                    1
-                    for name, holds in vp.capitals_held.items()
-                    if holds and name != us.name
-                )
+                rivals_remaining = total_majors - us.original_capitals_held
                 assessments.append(
                     (
                         "Domination",
                         40,
-                        f"Strong military ({us.military_strength} vs best {best_mil:.0f}), {rivals_with_caps} known capitals to capture",
+                        f"Strong military ({us.military_strength} vs met best {best_mil}), {rivals_remaining} rival capitals remaining",
                     )
                 )
             else:
@@ -1950,18 +2140,16 @@ def narrate_victory_progress(vp: lq.VictoryProgress) -> str:
                     (
                         "Domination",
                         15,
-                        f"Military too weak ({us.military_strength} vs best {best_mil:.0f})",
+                        f"Military weaker than met leader ({us.military_strength} vs {best_mil})",
                     )
                 )
 
-        # Culture: compare our tourists vs their staycationers
+        # Culture: compare our TOTAL foreign tourists vs highest rival domestic tourists
         if all_enabled or "VICTORY_CULTURE" in ev:
-            if vp.our_tourists_from:
-                culture_gaps = []
-                for name, our_tourists in vp.our_tourists_from.items():
-                    their_dom = vp.their_staycationers.get(name, 0)
-                    culture_gaps.append(their_dom - our_tourists)
-                max_gap = max(culture_gaps) if culture_gaps else 999
+            rivals = [p for p in vp.players if p.player_id != us.player_id]
+            if rivals:
+                max_dom = max(p.staycationers for p in rivals)
+                max_gap = max_dom + 1 - us.foreign_tourists
                 if max_gap <= 0:
                     assessments.append(
                         ("Culture", 95, "CULTURALLY DOMINANT over all civs!")

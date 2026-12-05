@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from civ_mcp.lua._helpers import (
+    _LUA_PLAYER_TRAITS,
     _LUA_RES_VISIBLE,
+    _LUA_UNIT_VISIBLE,
     SENTINEL,
     _bail,
     _bail_lua,
@@ -24,6 +26,8 @@ def build_units_query() -> str:
     """InGame context: lists all units with upgrade and builder improvement info."""
     return """
 local id = Game.GetLocalPlayer()
+{UNIT_VISIBLE}
+{PLAYER_TRAITS}
 for i, u in Players[id]:GetUnits():Members() do
     local x, y = u:GetX(), u:GetY()
     if x ~= -9999 then
@@ -77,7 +81,7 @@ for i, u in Players[id]:GetUnits():Members() do
                         if plotUnits then
                             for other in plotUnits:Units() do
                                 local otherOwner = other:GetOwner()
-                                if otherOwner ~= id and (otherOwner == 63 or Players[id]:GetDiplomacy():IsAtWarWith(otherOwner)) then
+                                if otherOwner ~= id and (otherOwner == 63 or Players[id]:GetDiplomacy():IsAtWarWith(otherOwner)) and unitVisibleToMe(other, tx, ty) then
                                     -- LOS check for ranged units (d>1): verify the
                                     -- game engine agrees we can actually fire there.
                                     -- Melee (d==1) doesn't need LOS.
@@ -130,14 +134,15 @@ for i, u in Players[id]:GetUnits():Members() do
                 end
             end
         end)
-        -- Builder improvement advisor (InGame only: CanStartOperation)
+        -- Builder improvement advisor (InGame only: CanStartOperation natively
+        -- validates civ/city-state unique improvements too — do NOT filter out TraitType)
         local validImps = ""
         if ut == "UNIT_BUILDER" and u:GetMovesRemaining() > 0 then
             local plot = Map.GetPlot(x, y)
             if plot and plot:GetOwner() == id then
                 local impList = {}
                 for imp in GameInfo.Improvements() do
-                    if imp.Buildable and not imp.TraitType then
+                    if imp.Buildable then
                         local bParams = {}
                         bParams[UnitOperationTypes.PARAM_X] = x
                         bParams[UnitOperationTypes.PARAM_Y] = y
@@ -152,7 +157,7 @@ for i, u in Players[id]:GetUnits():Members() do
                 if #impList > 0 then validImps = table.concat(impList, ";") end
             end
         end
-        -- Military Engineer advisor (BUILD_ROUTE + fort/airstrip)
+        -- Military Engineer advisor (BUILD_ROUTE + fort/airstrip/unique improvements)
         if ut == "UNIT_MILITARY_ENGINEER" and u:GetMovesRemaining() > 0 then
             local meList = {}
             pcall(function()
@@ -169,7 +174,7 @@ for i, u in Players[id]:GetUnits():Members() do
             local plot = Map.GetPlot(x, y)
             if plot and plot:GetOwner() == id then
                 for imp in GameInfo.Improvements() do
-                    if imp.Buildable and not imp.TraitType then
+                    if imp.Buildable then
                         pcall(function()
                             local bp = {}
                             bp[UnitOperationTypes.PARAM_X] = x
@@ -184,11 +189,63 @@ for i, u in Players[id]:GetUnits():Members() do
             end
             if #meList > 0 then validImps = table.concat(meList, ";") end
         end
-        print(uid .. "|" .. (uid % 65536) .. "|" .. nm .. "|" .. ut .. "|" .. x .. "," .. y .. "|" .. u:GetMovesRemaining() .. "/" .. u:GetMaxMoves() .. "|" .. (u:GetMaxDamage() - u:GetDamage()) .. "/" .. u:GetMaxDamage() .. "|" .. cs .. "|" .. rs .. "|" .. charges .. "|" .. targets .. "|" .. promo .. "|" .. canUp .. "|" .. upName .. "|" .. upCost .. "|" .. validImps .. "|" .. relName)
+        local bombard = entry and entry.Bombard or 0
+        local uXP, uXPNeed = 0, 0
+        local ownedPromos = {}
+        pcall(function()
+            local exp = u:GetExperience()
+            if exp then
+                uXP = exp:GetExperiencePoints() or 0
+                uXPNeed = exp:GetExperienceForNextLevel() or 0
+                local pClass = entry and entry.PromotionClass or ""
+                if pClass ~= "" then
+                    for pr in GameInfo.UnitPromotions() do
+                        if pr.PromotionClass == pClass and exp:HasPromotion(pr.Index) then
+                            table.insert(ownedPromos, Locale.Lookup(pr.Name):gsub("|", "/"):gsub(";", ","))
+                        end
+                    end
+                end
+            end
+        end)
+        local isEmbarked = "0"
+        pcall(function() if u:IsEmbarked() then isEmbarked = "1" end end)
+        local fortTurns = 0
+        pcall(function() fortTurns = u:GetFortifyTurns() or 0 end)
+        local formation = ""
+        pcall(function()
+            local mf = u:GetMilitaryFormation()
+            if mf == MilitaryFormationTypes.CORPS_MILITARY_FORMATION then formation = "CORPS"
+            elseif mf == MilitaryFormationTypes.ARMY_MILITARY_FORMATION then formation = "ARMY" end
+        end)
+        local gpAbility = ""
+        if gp then
+            pcall(function()
+                local indIdx = gp:GetIndividual()
+                local ind = GameInfo.GreatPersonIndividuals[indIdx]
+                if ind then
+                    if ind.ActionEffectTextOverride and ind.ActionEffectTextOverride ~= "" then
+                        gpAbility = Locale.Lookup(ind.ActionEffectTextOverride):gsub("|", "/"):gsub("[\\r\\n]+", " ")
+                    else
+                        local locKey = "LOC_GREATPERSON_" .. ind.GreatPersonIndividualType:gsub("GREAT_PERSON_INDIVIDUAL_", "") .. "_ACTIVE"
+                        local txt = Locale.Lookup(locKey)
+                        if txt and txt ~= locKey then gpAbility = txt:gsub("|", "/"):gsub("[\\r\\n]+", " ") end
+                    end
+                end
+            end)
+        end
+        -- Show upgrade path even if currently unaffordable/missing resource
+        if upName == "" and entry and entry.UpgradeUnitCollection then
+            pcall(function()
+                for _, row in ipairs(entry.UpgradeUnitCollection) do
+                    if row.UpgradeUnit then upName = row.UpgradeUnit; break end
+                end
+            end)
+        end
+        print(uid .. "|" .. (uid % 65536) .. "|" .. nm .. "|" .. ut .. "|" .. x .. "," .. y .. "|" .. u:GetMovesRemaining() .. "/" .. u:GetMaxMoves() .. "|" .. (u:GetMaxDamage() - u:GetDamage()) .. "/" .. u:GetMaxDamage() .. "|" .. cs .. "|" .. rs .. "|" .. charges .. "|" .. targets .. "|" .. promo .. "|" .. canUp .. "|" .. upName .. "|" .. upCost .. "|" .. validImps .. "|" .. relName .. "|" .. bombard .. "|" .. uXP .. "/" .. uXPNeed .. "|" .. table.concat(ownedPromos, ";") .. "|" .. isEmbarked .. "|" .. fortTurns .. "|" .. formation .. "|" .. gpAbility)
     end
 end
 print("{SENTINEL}")
-""".replace("{SENTINEL}", SENTINEL)
+""".replace("{SENTINEL}", SENTINEL).replace("{UNIT_VISIBLE}", _LUA_UNIT_VISIBLE).replace("{PLAYER_TRAITS}", _LUA_PLAYER_TRAITS)
 
 
 def build_move_unit(unit_index: int, target_x: int, target_y: int) -> str:
@@ -253,8 +310,14 @@ def build_unit_position_query(
         diag_block = f"""
 -- Diagnose blocked move target
 pcall(function()
+    local pVis = PlayersVisibility[me]
+    local pDiplo = Players[me]:GetDiplomacy()
     local plot = Map.GetPlot({move_target_x}, {move_target_y})
     if not plot then print("DIAG|UNKNOWN|tile does not exist"); return end
+    if pVis and not pVis:IsRevealed({move_target_x}, {move_target_y}) then
+        print("DIAG|UNEXPLORED|target tile is unexplored - move step-by-step to reveal")
+        return
+    end
     if plot:IsWater() then
         local hasShip = false
         pcall(function()
@@ -271,15 +334,17 @@ pcall(function()
         local owner = plot:GetOwner()
         if owner >= 0 and owner ~= me then
             local atWar = false
-            pcall(function() atWar = Players[me]:GetDiplomacy():IsAtWarWith(owner) end)
+            pcall(function() atWar = pDiplo:IsAtWarWith(owner) end)
             if atWar then
                 print("DIAG|UNKNOWN|tile is enemy territory but movement still blocked - check path")
             else
-                local civName = "player " .. owner
-                pcall(function()
-                    local cfg = PlayerConfigurations[owner]
-                    civName = cfg and Locale.Lookup(cfg:GetCivilizationShortDescription()) or civName
-                end)
+                local civName = "Unmet Civilization"
+                if pDiplo and pDiplo:HasMet(owner) then
+                    pcall(function()
+                        local cfg = PlayerConfigurations[owner]
+                        civName = cfg and Locale.Lookup(cfg:GetCivilizationShortDescription()) or ("player " .. owner)
+                    end)
+                end
                 local isMajor = true
                 pcall(function() isMajor = Players[owner]:IsMajor() end)
                 if isMajor then
@@ -531,6 +596,7 @@ def build_combat_estimate_query(unit_index: int, target_x: int, target_y: int) -
     """
     return f"""
 {_lua_get_unit(unit_index)}
+{_LUA_UNIT_VISIBLE}
 local ux, uy = unit:GetX(), unit:GetY()
 local dist = Map.GetPlotDistance(ux, uy, {target_x}, {target_y})
 local unitInfo = GameInfo.Units[unit:GetType()]
@@ -539,12 +605,12 @@ local attCS = unitInfo and unitInfo.Combat or 0
 local attRS = unitInfo and unitInfo.RangedCombat or 0
 local isRanged = attRS > 0 and dist > 1
 local effAttCS = isRanged and attRS or attCS
--- Find defender
+-- Find defender (must be visible to player)
 local enemy = nil
 local tgtUnits = Map.GetUnitsAt({target_x}, {target_y})
 if tgtUnits then
     for other in tgtUnits:Units() do
-        if other:GetOwner() ~= me then
+        if other:GetOwner() ~= me and unitVisibleToMe(other, {target_x}, {target_y}) then
             local eInfo = GameInfo.Units[other:GetType()]
             local eCombat = eInfo and eInfo.Combat or 0
             if eCombat > 0 or enemy == nil then enemy = other end
@@ -653,12 +719,12 @@ if tgtPlot then
         end
     end
 end
--- River crossing penalty (attacker crosses river for melee)
+-- River crossing penalty (attacker crosses river for melee: -5 CS in Civ VI)
 if not isRanged and tgtPlot then
     local attPlot = Map.GetPlot(ux, uy)
     if attPlot and tgtPlot:IsRiverCrossingToPlot(attPlot) then
-        table.insert(mods, "river -2")
-        attModTotal = attModTotal - 2
+        table.insert(mods, "river -5")
+        attModTotal = attModTotal - 5
     end
 end
 -- Flanking: count our units adjacent to defender (excluding attacker)
@@ -698,7 +764,7 @@ if not isRanged then
             local adjUnits = Map.GetUnitsAt(sx, sy)
             if adjUnits then
                 for adjU in adjUnits:Units() do
-                    if adjU:GetOwner() == enemyOwner and adjU ~= enemy then
+                    if adjU:GetOwner() == enemyOwner and adjU ~= enemy and unitVisibleToMe(adjU, sx, sy) then
                         local adjInfo = GameInfo.Units[adjU:GetType()]
                         if adjInfo and (adjInfo.Combat or 0) > 0 then
                             supportBonus = supportBonus + 2
@@ -778,6 +844,7 @@ def build_threat_scan_query() -> str:
 local me = Game.GetLocalPlayer()
 local pDiplo = Players[me]:GetDiplomacy()
 local pVis = PlayersVisibility[me]
+{UNIT_VISIBLE}
 local myPos = {}
 for _, c in Players[me]:GetCities():Members() do
     table.insert(myPos, {c:GetX(), c:GetY()})
@@ -797,12 +864,16 @@ for pid = 0, 63 do
         else
         local ownerName = "Barbarian"
         if pid ~= 63 then
-            local cfg = PlayerConfigurations[pid]
-            if cfg then ownerName = Locale.Lookup(cfg:GetCivilizationShortDescription()) end
+            if pDiplo and pDiplo:HasMet(pid) then
+                local cfg = PlayerConfigurations[pid]
+                if cfg then ownerName = Locale.Lookup(cfg:GetCivilizationShortDescription()) end
+            else
+                ownerName = "Unmet Civilization"
+            end
         end
         for _, bu in Players[pid]:GetUnits():Members() do
             local bx, by = bu:GetX(), bu:GetY()
-            if bx ~= -9999 and pVis:IsVisible(bx, by) then
+            if bx ~= -9999 and unitVisibleToMe(bu, bx, by) then
                 local uType = bu:GetType()
                 if uType then
                     local entry = GameInfo.Units[uType]
@@ -828,7 +899,7 @@ for pid = 0, 63 do
 end -- close for pid
 if not found then print("NO_THREATS") end
 print("{SENTINEL}")
-""".replace("{SENTINEL}", SENTINEL)
+""".replace("{SENTINEL}", SENTINEL).replace("{UNIT_VISIBLE}", _LUA_UNIT_VISIBLE)
 
 
 def build_fortify_unit(unit_index: int) -> str:
@@ -1093,10 +1164,10 @@ if not canBuild then
         local fName = fInfo and fInfo.FeatureType or "UNKNOWN"
         table.insert(diag, "tile has " .. fName .. " (use remove_feature first)")
     end
-    -- List what CAN be built here
+    -- List what CAN be built here (including civ/city-state unique improvements)
     local alts = {{}}
     for altImp in GameInfo.Improvements() do
-        if altImp.Buildable and not altImp.TraitType then
+        if altImp.Buildable then
             local aParams = {{}}
             aParams[UnitOperationTypes.PARAM_X] = unit:GetX()
             aParams[UnitOperationTypes.PARAM_Y] = unit:GetY()
@@ -1404,6 +1475,21 @@ def parse_units_response(lines: list[str]) -> list[UnitInfo]:
             [v for v in valid_imps_raw.split(";") if v] if valid_imps_raw else []
         )
         religion = parts[16] if len(parts) > 16 else ""
+        bombard = int(parts[17]) if len(parts) > 17 and parts[17].isdigit() else 0
+        xp, xp_needed = 0, 0
+        if len(parts) > 18 and "/" in parts[18]:
+            a, b = parts[18].split("/", 1)
+            try:
+                xp, xp_needed = int(float(a)), int(float(b))
+            except ValueError:
+                pass
+        owned_promos = (
+            [p for p in parts[19].split(";") if p] if len(parts) > 19 and parts[19] else []
+        )
+        is_embarked = len(parts) > 20 and parts[20] == "1"
+        fortify_turns = int(parts[21]) if len(parts) > 21 and parts[21].isdigit() else 0
+        formation = parts[22] if len(parts) > 22 else ""
+        gp_ability = parts[23] if len(parts) > 23 else ""
         units.append(
             UnitInfo(
                 unit_id=int(parts[0]),
@@ -1426,6 +1512,14 @@ def parse_units_response(lines: list[str]) -> list[UnitInfo]:
                 upgrade_cost=upgrade_cost,
                 valid_improvements=valid_imps,
                 religion=religion,
+                bombard_strength=bombard,
+                xp=xp,
+                xp_needed=xp_needed,
+                owned_promotions=owned_promos,
+                is_embarked=is_embarked,
+                fortify_turns=fortify_turns,
+                formation=formation,
+                gp_ability=gp_ability,
             )
         )
     return units
@@ -1694,19 +1788,26 @@ for dy = -r, r do
             end
             local units = "none"
             if vis:IsVisible(plot:GetX(), plot:GetY()) then
+                local pDiploPM = Players[me]:GetDiplomacy()
                 local uParts = {{}}
                 for pid = 0, 63 do
                     if pid ~= me and Players[pid] and Players[pid]:IsAlive() then
                         for _, u in Players[pid]:GetUnits():Members() do
                             if u:GetX() == x and u:GetY() == y then
                                 local entry = GameInfo.Units[u:GetType()]
-                                local nm = entry and entry.UnitType or "UNKNOWN"
-                                local ownerLabel = "Barbarian"
-                                if pid ~= 63 then
-                                    local cfg = PlayerConfigurations[pid]
-                                    if cfg then ownerLabel = Locale.Lookup(cfg:GetCivilizationShortDescription()) end
+                                if not (entry and entry.Spy) then
+                                    local nm = entry and entry.UnitType or "UNKNOWN"
+                                    local ownerLabel = "Barbarian"
+                                    if pid ~= 63 then
+                                        if pDiploPM and pDiploPM:HasMet(pid) then
+                                            local cfg = PlayerConfigurations[pid]
+                                            if cfg then ownerLabel = Locale.Lookup(cfg:GetCivilizationShortDescription()) end
+                                        else
+                                            ownerLabel = "Unmet"
+                                        end
+                                    end
+                                    table.insert(uParts, ownerLabel .. " " .. nm:gsub("UNIT_", ""))
                                 end
-                                table.insert(uParts, ownerLabel .. " " .. nm:gsub("UNIT_", ""))
                             end
                         end
                     end
@@ -1848,13 +1949,18 @@ for _, city in pCities:Members() do
         if not seen[key] then
             seen[key] = true
             local plot = Map.GetPlot(px, py)
-            if plot and plot:GetOwner() == me and not plot:IsWater() and not plot:IsMountain() then
+            if plot and plot:GetOwner() == me and not plot:IsMountain() then
+                local isWaterPlot = plot:IsWater()
                 local distIdx = plot:GetDistrictType()
                 local impIdx = plot:GetImprovementType()
                 local resIdx = plot:GetResourceType()
                 if resIdx >= 0 then
                     local resource = GameInfo.Resources[resIdx]
                     if not resource or not resVisible(resource) then resIdx = -1 end
+                end
+                -- For water plots, only report water resources (Fishing Boats / Offshore Oil Rig) or pillaged improvements
+                if isWaterPlot and resIdx < 0 and impIdx < 0 then
+                    distIdx = 0 -- skip bare water tiles
                 end
 
                 -- Skip tiles with districts
@@ -1886,6 +1992,11 @@ for _, city in pCities:Members() do
                             end
                             -- Find valid improvement via resource lookup table
                             local validImp = resImpMap[resInfo.ResourceType] or "UNKNOWN"
+                            if isWaterPlot and resInfo.ResourceType == "RESOURCE_AMBER" then
+                                validImp = "IMPROVEMENT_FISHING_BOATS"
+                            elseif isWaterPlot and resInfo.ResourceType == "RESOURCE_OIL" then
+                                validImp = "IMPROVEMENT_OFFSHORE_OIL_RIG"
+                            end
                             -- Check tech prerequisite
                             if validImp ~= "UNKNOWN" then
                                 local impInfo = GameInfo.Improvements[validImp]

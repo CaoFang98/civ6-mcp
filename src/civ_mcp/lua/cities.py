@@ -6,6 +6,7 @@ from civ_mcp.lua._helpers import (
     _ITEM_PARAM_MAP,
     _ITEM_TABLE_MAP,
     _LUA_RES_VISIBLE,
+    _LUA_UNIT_VISIBLE,
     SENTINEL,
     _bail,
     _bail_lua,
@@ -18,7 +19,9 @@ def build_cities_query() -> str:
     return """
 local me = Game.GetLocalPlayer()
 local pTech = Players[me]:GetTechs()
+local pDiplo = Players[me]:GetDiplomacy()
 {RES_VISIBLE}
+{UNIT_VISIBLE}
 local hashName = {}
 for u in GameInfo.Units() do hashName[u.Hash] = u.UnitType end
 for b in GameInfo.Buildings() do hashName[b.Hash] = b.BuildingType end
@@ -44,19 +47,22 @@ for i, c in Players[me]:GetCities():Members() do
     end
     local g = c:GetGrowth()
     local amNeed = 0
-    pcall(function() amNeed = g:GetAmenitiesNeeded() end)
-    local amTotal = amNeed + g:GetAmenities()
-    -- City defense info
+    local amTotal = 0
+    pcall(function() amNeed = g:GetAmenitiesNeeded() or 0 end)
+    pcall(function() amTotal = g:GetAmenities() or 0 end)
+    -- City defense & siege info
     local defStr, garHP, garMax, wallHP, wallMax = 0, 0, 0, 0, 0
+    local isUnderSiege = false
     local ccIdx = GameInfo.Districts["DISTRICT_CITY_CENTER"].Index
     for _, d in c:GetDistricts():Members() do
         if d:GetType() == ccIdx then
-            local ok, _ = pcall(function()
+            pcall(function()
                 defStr = d:GetDefenseStrength() or 0
                 garMax = d:GetMaxDamage(DefenseTypes.DISTRICT_GARRISON) or 0
                 garHP = garMax - (d:GetDamage(DefenseTypes.DISTRICT_GARRISON) or 0)
                 wallMax = d:GetMaxDamage(DefenseTypes.DISTRICT_OUTER) or 0
                 wallHP = wallMax - (d:GetDamage(DefenseTypes.DISTRICT_OUTER) or 0)
+                if d.IsUnderSiege then isUnderSiege = d:IsUnderSiege() == true end
             end)
             break
         end
@@ -64,13 +70,15 @@ for i, c in Players[me]:GetCities():Members() do
     local cityTargets = {}
     if wallMax > 0 then
         local cx, cy = c:GetX(), c:GetY()
-        for dy = -3, 3 do for dx = -3, 3 do
+        for dy = -2, 2 do for dx = -2, 2 do
             local tx, ty = cx + dx, cy + dy
             local d = Map.GetPlotDistance(cx, cy, tx, ty)
-            if d >= 1 and d <= 3 then
+            if d >= 1 and d <= 2 then
                 local pu = Map.GetUnitsAt(tx, ty)
                 if pu then for other in pu:Units() do
-                    if other:GetOwner() ~= me then
+                    local otherOwner = other:GetOwner()
+                    local isHostile = (otherOwner == 63) or (otherOwner ~= me and pDiplo and pDiplo:IsAtWarWith(otherOwner))
+                    if isHostile and unitVisibleToMe(other, tx, ty) then
                         local eInfo = GameInfo.Units[other:GetType()]
                         local eName = eInfo and eInfo.UnitType or "UNKNOWN"
                         local eHP = other:GetMaxDamage() - other:GetDamage()
@@ -82,10 +90,15 @@ for i, c in Players[me]:GetCities():Members() do
     end
     local pillDistricts = {}
     local distLocs = {}
+    local specBuilt = 0
+    local specCap = 1
+    pcall(function() specCap = c:GetDistricts():GetNumAllowedDistrictsRequiringPopulation() or 1 end)
     for _, d in c:GetDistricts():Members() do
         local dInfo = GameInfo.Districts[d:GetType()]
         if dInfo and dInfo.DistrictType ~= "DISTRICT_CITY_CENTER" then
-            table.insert(distLocs, dInfo.DistrictType .. "@" .. d:GetX() .. "," .. d:GetY())
+            local compTag = (d.IsComplete and not d:IsComplete()) and ":BUILDING" or ""
+            table.insert(distLocs, dInfo.DistrictType .. "@" .. d:GetX() .. "," .. d:GetY() .. compTag)
+            if dInfo.RequiresPopulation then specBuilt = specBuilt + 1 end
         end
         if d:IsPillaged() then
             if dInfo then table.insert(pillDistricts, dInfo.DistrictType) end
@@ -155,9 +168,43 @@ for i, c in Players[me]:GetCities():Members() do
             end
         end
     end
-    print(c:GetID() .. "|" .. nm .. "|" .. c:GetX() .. "," .. c:GetY() .. "|" .. c:GetPopulation() .. "|" .. string.format("%.1f|%.1f|%.1f|%.1f|%.1f|%.1f", c:GetYield(0), c:GetYield(1), c:GetYield(2), c:GetYield(3), c:GetYield(4), c:GetYield(5)) .. "|" .. string.format("%.1f", g:GetHousing()) .. "|" .. amTotal .. "|" .. g:GetTurnsUntilGrowth() .. "|" .. producing .. "|" .. turnsLeft .. "|" .. defStr .. "|" .. garHP .. "/" .. garMax .. "|" .. wallHP .. "/" .. wallMax .. "|" .. table.concat(cityTargets, ";") .. "|" .. table.concat(pillDistricts, ";") .. "|" .. table.concat(distLocs, ";") .. "|" .. string.format("%.1f|%.1f|%.1f|%d", loy, loyMax, loyPT, loyFlip) .. "|" .. string.format("%.1f|%.1f|%d", g:GetFoodSurplus(), g:GetFood(), g:GetGrowthThreshold()) .. "|" .. table.concat(pillBuildings, ";") .. "|" .. garrisonUnit)
+    local isCapital = c:IsCapital() and "1" or "0"
+    local reqPower, isPowered = 0, "1"
+    pcall(function()
+        local pw = c:GetPower()
+        if pw then
+            reqPower = pw:GetRequiredPower() or 0
+            if reqPower > 0 then isPowered = pw:IsFullyPowered() and "1" or "0" end
+        end
+    end)
+    local govName = ""
+    pcall(function()
+        local ag = c:GetAssignedGovernor()
+        if ag then
+            local gRow = GameInfo.Governors[ag:GetType()]
+            if gRow then
+                govName = Locale.Lookup(gRow.Name):gsub("|", "/")
+                if ag.IsEstablished and not ag:IsEstablished() then govName = govName .. "(est)" end
+            end
+        end
+    end)
+    local focusList = {}
+    pcall(function()
+        local cz = c:GetCitizens()
+        if cz then
+            local fMap = {{"YIELD_FOOD","FOOD"},{"YIELD_PRODUCTION","PROD"},{"YIELD_GOLD","GOLD"},{"YIELD_SCIENCE","SCI"},{"YIELD_CULTURE","CUL"},{"YIELD_FAITH","FAITH"}}
+            for _, fm in ipairs(fMap) do
+                local yr = GameInfo.Yields[fm[1]]
+                if yr then
+                    if cz:IsFavoredYield(yr.Index) then table.insert(focusList, "+" .. fm[2])
+                    elseif cz:IsDisfavoredYield(yr.Index) then table.insert(focusList, "-" .. fm[2]) end
+                end
+            end
+        end
+    end)
+    print(c:GetID() .. "|" .. nm .. "|" .. c:GetX() .. "," .. c:GetY() .. "|" .. c:GetPopulation() .. "|" .. string.format("%.1f|%.1f|%.1f|%.1f|%.1f|%.1f", c:GetYield(0), c:GetYield(1), c:GetYield(2), c:GetYield(3), c:GetYield(4), c:GetYield(5)) .. "|" .. string.format("%.1f", g:GetHousing()) .. "|" .. amTotal .. "|" .. g:GetTurnsUntilGrowth() .. "|" .. producing .. "|" .. turnsLeft .. "|" .. defStr .. "|" .. garHP .. "/" .. garMax .. "|" .. wallHP .. "/" .. wallMax .. "|" .. table.concat(cityTargets, ";") .. "|" .. table.concat(pillDistricts, ";") .. "|" .. table.concat(distLocs, ";") .. "|" .. string.format("%.1f|%.1f|%.1f|%d", loy, loyMax, loyPT, loyFlip) .. "|" .. string.format("%.1f|%.1f|%d", g:GetFoodSurplus(), g:GetFood(), g:GetGrowthThreshold()) .. "|" .. table.concat(pillBuildings, ";") .. "|" .. garrisonUnit .. "|" .. amNeed .. "|" .. specBuilt .. "/" .. specCap .. "|" .. isCapital .. "|" .. (isUnderSiege and "1" or "0") .. "|" .. reqPower .. ":" .. isPowered .. "|" .. govName .. "|" .. table.concat(focusList, ","))
     if #unimproved > 0 or #pillImprov > 0 then
-        print("CITYTILES|" .. c:GetID() .. "|" .. table.concat(unimproved, ",") .. "|" .. table.concat(pillImprov, ","))
+        print("CITYTILES|" .. c:GetID() .. "|" .. table.concat(unimproved, ";") .. "|" .. table.concat(pillImprov, ";"))
     end
     if #allBuildings > 0 then
         print("CITYBLDG|" .. c:GetID() .. "|" .. table.concat(allBuildings, ","))
@@ -168,7 +215,7 @@ for i = 1, #cityCoords do for j = i + 1, #cityCoords do
     print("DIST|" .. cityCoords[i].name .. "|" .. cityCoords[j].name .. "|" .. d)
 end end
 print("{SENTINEL}")
-""".replace("{SENTINEL}", SENTINEL).replace("{RES_VISIBLE}", _LUA_RES_VISIBLE)
+""".replace("{SENTINEL}", SENTINEL).replace("{RES_VISIBLE}", _LUA_RES_VISIBLE).replace("{UNIT_VISIBLE}", _LUA_UNIT_VISIBLE)
 
 
 def build_city_attack(city_id: int, target_x: int, target_y: int) -> str:
@@ -289,17 +336,33 @@ def build_city_production_query(city_id: int) -> str:
 {_lua_get_city(city_id)}
 local bq = pCity:GetBuildQueue()
 local goldIdx = GameInfo.Yields["YIELD_GOLD"].Index
+local faithIdx = GameInfo.Yields["YIELD_FAITH"].Index
 local cityGold = pCity:GetGold()
-local function getGoldCost(hash, isUnit)
+local function getPurchaseCost(yieldIdx, hash, isUnit)
     local ok, cost = pcall(function()
         if isUnit then
-            return cityGold:GetPurchaseCost(goldIdx, hash, MilitaryFormationTypes.STANDARD_MILITARY_FORMATION)
+            return cityGold:GetPurchaseCost(yieldIdx, hash, MilitaryFormationTypes.STANDARD_MILITARY_FORMATION)
         else
-            return cityGold:GetPurchaseCost(goldIdx, hash, -1)
+            return cityGold:GetPurchaseCost(yieldIdx, hash, -1)
         end
     end)
     if ok and cost and cost > 0 then return math.floor(cost) end
     return -1
+end
+local function canPurchaseWith(yieldIdx, paramKey, hash)
+    local tp = {{}}
+    tp[CityCommandTypes.PARAM_YIELD_TYPE] = yieldIdx
+    tp[paramKey] = hash
+    local ok, res = pcall(function() return CityManager.CanStartCommand(pCity, CityCommandTypes.PURCHASE, tp, true) end)
+    return ok and res == true
+end
+local function getProgPct(hash, adjCost)
+    local pct = 0
+    pcall(function()
+        local prog = bq:GetProductionProgress(hash) or 0
+        if adjCost > 0 and prog > 0 then pct = math.floor(prog * 100 / adjCost) end
+    end)
+    return pct
 end
 -- Check Trader cap: game silently rejects Traders when count >= route capacity
 local pTrade = Players[me]:GetTrade()
@@ -309,42 +372,99 @@ for _, u in Players[me]:GetUnits():Members() do
 end
 local routeCap = pTrade:GetOutgoingRouteCapacity()
 local traderCapped = (traderCount >= routeCap)
+local emittedUnits = {{}}
 print("UNITS:")
 for unit in GameInfo.Units() do
-    if bq:CanProduce(unit.Hash, true) then
-        if unit.UnitType == "UNIT_TRADER" and traderCapped then
-            -- skip: game will silently reject (traders >= route capacity)
-        else
-            -- CanStartOperation catches missing strategic resources that CanProduce misses
-            local unitCheck = {{}}
-            unitCheck[CityOperationTypes.PARAM_UNIT_TYPE] = unit.Hash
-            local canStart = CityManager.CanStartOperation(pCity, CityOperationTypes.BUILD, unitCheck, true)
-            if canStart then
-                local t = bq:GetTurnsLeft(unit.Hash)
-                local gc = getGoldCost(unit.Hash, true)
-                local adjCost = unit.Cost
-                pcall(function() local c = bq:GetProductionCost(unit.Hash); if c > 0 then adjCost = math.floor(c) end end)
-                print("UNIT|" .. unit.UnitType .. "|" .. adjCost .. "|" .. t .. "|" .. gc)
+    local uStats = ""
+    local sp = {{}}
+    if (unit.Combat or 0) > 0 then table.insert(sp, "CS:" .. unit.Combat) end
+    if (unit.RangedCombat or 0) > 0 then table.insert(sp, "RS:" .. unit.RangedCombat) end
+    if (unit.Bombard or 0) > 0 then table.insert(sp, "Bmb:" .. unit.Bombard) end
+    if (unit.BaseMoves or 0) > 0 then table.insert(sp, "Mv:" .. unit.BaseMoves) end
+    if #sp > 0 then uStats = table.concat(sp, " ") end
+
+    local canProd = false
+    local canCorps, canArmy = "0", "0"
+    if bq:CanProduce(unit.Hash, true) and not (unit.UnitType == "UNIT_TRADER" and traderCapped) then
+        local unitCheck = {{}}
+        unitCheck[CityOperationTypes.PARAM_UNIT_TYPE] = unit.Hash
+        local canStart, opRes = CityManager.CanStartOperation(pCity, CityOperationTypes.BUILD, unitCheck, true)
+        if canStart then
+            canProd = true
+            if opRes and CityOperationResults then
+                if opRes[CityOperationResults.CAN_TRAIN_CORPS] then canCorps = "1" end
+                if opRes[CityOperationResults.CAN_TRAIN_ARMY] then canArmy = "1" end
             end
         end
+    end
+    local gc = -1
+    local fc = -1
+    if not (unit.UnitType == "UNIT_TRADER" and traderCapped) then
+        if canProd or canPurchaseWith(goldIdx, CityCommandTypes.PARAM_UNIT_TYPE, unit.Hash) then
+            local g = getPurchaseCost(goldIdx, unit.Hash, true)
+            if g > 0 and canPurchaseWith(goldIdx, CityCommandTypes.PARAM_UNIT_TYPE, unit.Hash) then gc = g end
+        end
+        if canPurchaseWith(faithIdx, CityCommandTypes.PARAM_UNIT_TYPE, unit.Hash) then
+            fc = getPurchaseCost(faithIdx, unit.Hash, true)
+        elseif unit.PurchaseYield == "YIELD_FAITH" then
+            -- Also check if faith-purchasable unit is unlocked here (even if player currently lacks faith balance)
+            local f = getPurchaseCost(faithIdx, unit.Hash, true)
+            if f > 0 then
+                local tp2 = {{}}
+                tp2[CityCommandTypes.PARAM_YIELD_TYPE] = faithIdx
+                tp2[CityCommandTypes.PARAM_UNIT_TYPE] = unit.Hash
+                local ok2, okCmd, resTbl = pcall(function() return CityManager.CanStartCommand(pCity, CityCommandTypes.PURCHASE, tp2, false, true) end)
+                local onlyLacksFaith = false
+                if ok2 and not okCmd and resTbl then
+                    -- Check if failure is solely insufficient faith (not missing building/civic/religion)
+                    local failStr = ""
+                    for _, v in pairs(resTbl) do
+                        if type(v) == "table" then
+                            for _, s in pairs(v) do if type(s) == "string" then failStr = failStr .. " " .. s end end
+                        end
+                    end
+                    if failStr:lower():find("faith") and not failStr:lower():find("require") then onlyLacksFaith = true end
+                end
+                if (ok2 and okCmd) or onlyLacksFaith then fc = f end
+            end
+        end
+    end
+    if canProd then
+        local t = bq:GetTurnsLeft(unit.Hash)
+        local adjCost = unit.Cost
+        pcall(function() local c = bq:GetProductionCost(unit.Hash); if c > 0 then adjCost = math.floor(c) end end)
+        local pct = getProgPct(unit.Hash, adjCost)
+        emittedUnits[unit.UnitType] = true
+        print("UNIT|" .. unit.UnitType .. "|" .. adjCost .. "|" .. t .. "|" .. gc .. "|0|" .. fc .. "|" .. pct .. "|" .. canCorps .. "|" .. canArmy .. "|" .. uStats)
+    elseif fc > 0 and not emittedUnits[unit.UnitType] then
+        -- Faith-only unit (Missionary, Apostle, Inquisitor, Guru, Naturalist, Rock Band, Cultist, etc.)
+        emittedUnits[unit.UnitType] = true
+        print("UNIT|" .. unit.UnitType .. "|0|-1|-1|FAITH_ONLY|" .. fc .. "|0|0|0|" .. uStats)
     end
 end
 print("BUILDINGS:")
 for bldg in GameInfo.Buildings() do
     if bq:CanProduce(bldg.Hash, true) then
-        -- CanStartOperation catches pillaged-district prerequisites that CanProduce misses
         local bldgCheck = {{}}
         bldgCheck[CityOperationTypes.PARAM_BUILDING_TYPE] = bldg.Hash
         local canStart = CityManager.CanStartOperation(pCity, CityOperationTypes.BUILD, bldgCheck, true)
         if canStart then
             local t = bq:GetTurnsLeft(bldg.Hash)
             local gc = -1
+            local fc = -1
             if not bldg.IsWonder then
-                gc = getGoldCost(bldg.Hash, false)
+                if canPurchaseWith(goldIdx, CityCommandTypes.PARAM_BUILDING_TYPE, bldg.Hash) then
+                    gc = getPurchaseCost(goldIdx, bldg.Hash, false)
+                end
+                if canPurchaseWith(faithIdx, CityCommandTypes.PARAM_BUILDING_TYPE, bldg.Hash) then
+                    fc = getPurchaseCost(faithIdx, bldg.Hash, false)
+                end
             end
             local adjCost = bldg.Cost
             pcall(function() local c = bq:GetProductionCost(bldg.Hash); if c > 0 then adjCost = math.floor(c) end end)
-            print("BUILDING|" .. bldg.BuildingType .. "|" .. adjCost .. "|" .. t .. "|" .. gc)
+            local pct = getProgPct(bldg.Hash, adjCost)
+            local detail = bldg.IsWonder and "WONDER" or ""
+            print("BUILDING|" .. bldg.BuildingType .. "|" .. adjCost .. "|" .. t .. "|" .. gc .. "|0|" .. fc .. "|" .. pct .. "|0|0|" .. detail)
         end
     end
 end
@@ -354,7 +474,10 @@ for dist in GameInfo.Districts() do
         local t = bq:GetTurnsLeft(dist.Hash)
         local adjCost = dist.Cost
         pcall(function() local c = bq:GetProductionCost(dist.Hash); if c > 0 then adjCost = math.floor(c) end end)
-        print("DISTRICT|" .. dist.DistrictType .. "|" .. adjCost .. "|" .. t .. "|-1")
+        local pct = getProgPct(dist.Hash, adjCost)
+        local gc = canPurchaseWith(goldIdx, CityCommandTypes.PARAM_DISTRICT_TYPE, dist.Hash) and getPurchaseCost(goldIdx, dist.Hash, false) or -1
+        local fc = canPurchaseWith(faithIdx, CityCommandTypes.PARAM_DISTRICT_TYPE, dist.Hash) and getPurchaseCost(faithIdx, dist.Hash, false) or -1
+        print("DISTRICT|" .. dist.DistrictType .. "|" .. adjCost .. "|" .. t .. "|" .. gc .. "|0|" .. fc .. "|" .. pct .. "|0|0|")
     end
 end
 print("PROJECTS:")
@@ -363,7 +486,10 @@ for proj in GameInfo.Projects() do
         local t = bq:GetTurnsLeft(proj.Hash)
         local adjCost = proj.Cost
         pcall(function() local c = bq:GetProductionCost(proj.Hash); if c > 0 then adjCost = math.floor(c) end end)
-        print("PROJECT|" .. proj.ProjectType .. "|" .. adjCost .. "|" .. t .. "|-1")
+        local pct = getProgPct(proj.Hash, adjCost)
+        local pDesc = ""
+        if proj.ShortName then pDesc = Locale.Lookup(proj.ShortName):gsub("|", "/"):gsub("[\\r\\n]+", " ") end
+        print("PROJECT|" .. proj.ProjectType .. "|" .. adjCost .. "|" .. t .. "|-1|0|-1|" .. pct .. "|0|0|" .. pDesc)
     end
 end
 -- Pillaged districts/buildings that can be repaired via production queue
@@ -713,10 +839,10 @@ def parse_cities_response(lines: list[str]) -> tuple[list[CityInfo], list[str]]:
                 cid = int(p[1])
                 if cid in city_by_id:
                     city_by_id[cid].unimproved_resources = [
-                        r for r in p[2].split(",") if r
+                        r for r in p[2].split(";") if r
                     ]
                     city_by_id[cid].pillaged_improvements = [
-                        r for r in p[3].split(",") if r
+                        r for r in p[3].split(";") if r
                     ]
             continue
         if line.startswith("CITYBLDG|"):
@@ -783,6 +909,31 @@ def parse_cities_response(lines: list[str]) -> tuple[list[CityInfo], list[str]]:
                     b for b in (parts[28].split(";") if len(parts) > 28 else []) if b
                 ],
                 garrison_unit=parts[29] if len(parts) > 29 else "",
+                amenities_needed=int(parts[30]) if len(parts) > 30 and parts[30].lstrip("-").isdigit() else 0,
+                specialty_districts_built=(
+                    int(parts[31].split("/")[0])
+                    if len(parts) > 31 and "/" in parts[31]
+                    else 0
+                ),
+                specialty_districts_cap=(
+                    int(parts[31].split("/")[1])
+                    if len(parts) > 31 and "/" in parts[31]
+                    else 1
+                ),
+                is_capital=len(parts) > 32 and parts[32] == "1",
+                is_under_siege=len(parts) > 33 and parts[33] == "1",
+                power_required=(
+                    int(parts[34].split(":")[0])
+                    if len(parts) > 34 and ":" in parts[34]
+                    else 0
+                ),
+                is_powered=(
+                    parts[34].split(":")[1] == "1"
+                    if len(parts) > 34 and ":" in parts[34]
+                    else True
+                ),
+                governor_name=parts[35] if len(parts) > 35 else "",
+                yield_focus=parts[36] if len(parts) > 36 else "",
             )
         )
         city_by_id[cities[-1].city_id] = cities[-1]
@@ -799,13 +950,37 @@ def parse_city_production_response(lines: list[str]) -> list[ProductionOption]:
             continue
         parts = line.split("|")
         if len(parts) >= 3 and parts[0] in ("UNIT", "BUILDING", "DISTRICT", "PROJECT"):
-            is_repair = len(parts) > 5 and parts[5] == "REPAIR"
+            tag = parts[5] if len(parts) > 5 else ""
+            is_repair = tag == "REPAIR"
+            faith_only = tag == "FAITH_ONLY"
             repair_x = None
             repair_y = None
             if is_repair and parts[0] == "DISTRICT" and len(parts) > 6:
                 coords = parts[6].split(",")
                 if len(coords) == 2:
                     repair_x, repair_y = int(coords[0]), int(coords[1])
+            faith_cost = -1
+            progress_pct = 0
+            can_corps = False
+            can_army = False
+            details = ""
+            if not is_repair:
+                if len(parts) > 6 and parts[6]:
+                    try:
+                        faith_cost = int(parts[6])
+                    except ValueError:
+                        pass
+                if len(parts) > 7 and parts[7]:
+                    try:
+                        progress_pct = int(parts[7])
+                    except ValueError:
+                        pass
+                if len(parts) > 8:
+                    can_corps = parts[8] == "1"
+                if len(parts) > 9:
+                    can_army = parts[9] == "1"
+                if len(parts) > 10:
+                    details = parts[10]
             options.append(
                 ProductionOption(
                     category=parts[0],
@@ -816,6 +991,12 @@ def parse_city_production_response(lines: list[str]) -> list[ProductionOption]:
                     is_repair=is_repair,
                     repair_x=repair_x,
                     repair_y=repair_y,
+                    faith_cost=faith_cost,
+                    faith_only=faith_only,
+                    progress_pct=progress_pct,
+                    can_corps=can_corps,
+                    can_army=can_army,
+                    details=details,
                 )
             )
     return options

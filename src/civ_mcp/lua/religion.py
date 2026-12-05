@@ -31,8 +31,15 @@ if hasPantheon then
         beliefName = Locale.Lookup(entry.Name)
     end
 end
-print("STATUS|" .. (hasPantheon and "1" or "0") .. "|" .. beliefType .. "|" .. beliefName:gsub("|","/") .. "|" .. string.format("%.1f", faith))
-if not hasPantheon then
+local minFaith = 25
+pcall(function()
+    local gRel = Game.GetReligion()
+    if gRel and gRel.GetMinimumFaithNextPantheon then
+        minFaith = gRel:GetMinimumFaithNextPantheon() or 25
+    end
+end)
+print("STATUS|" .. (hasPantheon and "1" or "0") .. "|" .. beliefType .. "|" .. beliefName:gsub("|","/") .. "|" .. string.format("%.1f", faith) .. "|" .. string.format("%.0f", minFaith))
+if not hasPantheon and faith >= minFaith then
     local taken = {}
     for i = 0, 62 do
         if Players[i] and Players[i]:IsAlive() and i ~= me then
@@ -86,8 +93,9 @@ if relCreated >= 0 then
 end
 print("STATUS|relCreated=" .. relCreated .. "|pantheon=" .. pantheon .. "|faith=" .. string.format("%.0f", faith))
 
--- Collect taken beliefs across all players
+-- Collect ALL taken beliefs (pantheons + all founded religions' beliefs)
 local takenBeliefs = {}
+local pDiplo = Players[me]:GetDiplomacy()
 for i = 0, 62 do
     if Players[i] and Players[i]:IsAlive() then
         pcall(function()
@@ -99,6 +107,33 @@ for i = 0, 62 do
         end)
     end
 end
+pcall(function()
+    local gRel = Game.GetReligion()
+    if gRel and gRel.GetReligions then
+        for _, relData in ipairs(gRel:GetReligions()) do
+            local bNames = {}
+            if relData.Beliefs then
+                for _, bIdx in ipairs(relData.Beliefs) do
+                    takenBeliefs[bIdx] = true
+                    local bRow = GameInfo.Beliefs[bIdx]
+                    if bRow then
+                        table.insert(bNames, Locale.Lookup(bRow.Name):gsub("|", "/") .. " (" .. Locale.Lookup(bRow.Description):gsub("|", "/"):gsub("[\\r\\n]+", " ") .. ")")
+                    end
+                end
+            end
+            local rRow = GameInfo.Religions[relData.Religion]
+            if rRow and rRow.ReligionType ~= "RELIGION_PANTHEON" then
+                local rName = Locale.Lookup(rRow.Name):gsub("|", "/")
+                local founderLbl = "Unmet Civilization"
+                local fid = relData.Founder
+                if fid and fid >= 0 and PlayerConfigurations[fid] and (fid == me or (pDiplo and pDiplo:HasMet(fid))) then
+                    founderLbl = Locale.Lookup(PlayerConfigurations[fid]:GetCivilizationShortDescription()):gsub("|", "/")
+                end
+                print("FOUNDED_REL|" .. rName .. "|" .. founderLbl .. "|" .. table.concat(bNames, "; "))
+            end
+        end
+    end
+end)
 
 -- Collect taken religions
 local takenReligions = {}
@@ -165,6 +200,12 @@ def parse_religion_beliefs_response(lines: list[str]) -> ReligionFoundingStatus:
             parts = line.split("|", 2)
             if len(parts) >= 3:
                 status.available_religions.append((parts[1], parts[2]))
+        elif line.startswith("FOUNDED_REL|"):
+            parts = line.split("|", 3)
+            if len(parts) >= 4:
+                status.founded_religions.append(
+                    f"{parts[1]} ({parts[2]}): {parts[3]}"
+                )
         elif line.startswith("BELIEF|"):
             parts = line.split("|", 4)
             if len(parts) >= 5:
@@ -258,6 +299,7 @@ def parse_pantheon_status_response(lines: list[str]) -> PantheonStatus:
     current_belief = None
     current_belief_name = None
     faith_balance = 0.0
+    min_faith = 25
     beliefs: list[BeliefInfo] = []
 
     for line in lines:
@@ -268,6 +310,14 @@ def parse_pantheon_status_response(lines: list[str]) -> PantheonStatus:
                 current_belief = parts[2] if parts[2] != "None" else None
                 current_belief_name = parts[3] if parts[3] != "None" else None
                 faith_balance = float(parts[4])
+                if len(parts) >= 6 and parts[5]:
+                    min_faith = int(float(parts[5]))
+        elif line.startswith("FOUNDED_REL|"):
+            parts = line.split("|", 3)
+            if len(parts) >= 4:
+                status.founded_religions.append(
+                    f"{parts[1]} ({parts[2]}): {parts[3]}"
+                )
         elif line.startswith("BELIEF|"):
             parts = line.split("|")
             if len(parts) >= 4:
@@ -285,47 +335,55 @@ def parse_pantheon_status_response(lines: list[str]) -> PantheonStatus:
         current_belief_name=current_belief_name,
         faith_balance=faith_balance,
         available_beliefs=beliefs,
+        min_faith=min_faith,
     )
 
 
 def build_religion_status_query() -> str:
-    """InGame: per-city religion status for all visible cities."""
+    """InGame: per-city religion status for all revealed cities (majors + city-states)."""
     return """
 local me = Game.GetLocalPlayer()
 local pVis = PlayersVisibility[me]
 local pDiplo = Players[me]:GetDiplomacy()
 for pid = 0, 62 do
     local p = Players[pid]
-    if p and p:IsMajor() and p:IsAlive() then
+    if p and p:IsAlive() and not p:IsBarbarian() then
         if pid == me or pDiplo:HasMet(pid) then
             local cfg = PlayerConfigurations[pid]
-            local civName = Locale.Lookup(cfg:GetCivilizationShortDescription())
+            local isCS = not p:IsMajor()
+            local civName = isCS and Locale.Lookup(cfg:GetPlayerName()) or Locale.Lookup(cfg:GetCivilizationShortDescription())
             for _, c in p:GetCities():Members() do
                 local cx, cy = c:GetX(), c:GetY()
                 if pid == me or pVis:IsRevealed(cx, cy) then
-                    local cityName = Locale.Lookup(c:GetName())
+                    local cityName = Locale.Lookup(c:GetName()):gsub("|", "/")
                     local cityRel = c:GetReligion()
                     local majRel = cityRel:GetMajorityReligion()
                     local relName = "none"
                     if majRel >= 0 then
                         local r = GameInfo.Religions[majRel]
-                        if r then relName = Locale.Lookup(r.Name) end
+                        if r then relName = Locale.Lookup(r.Name):gsub("|", "/") end
                     end
                     local pop = c:GetPopulation()
                     local followers = ""
+                    local pressureStr = ""
                     local rels = cityRel:GetReligionsInCity()
                     if rels then
                         local parts = {}
+                        local pParts = {}
                         for _, r in ipairs(rels) do
                             if r.Religion >= 0 then
                                 local rn = GameInfo.Religions[r.Religion]
-                                local rName = rn and Locale.Lookup(rn.Name) or "Unknown"
+                                local rName = rn and Locale.Lookup(rn.Name):gsub("|", "/") or "Unknown"
                                 table.insert(parts, rName .. ":" .. r.Followers)
+                                if r.Pressure and r.Pressure > 0 then
+                                    table.insert(pParts, rName .. ":" .. math.floor(r.Pressure))
+                                end
                             end
                         end
                         followers = table.concat(parts, ",")
+                        pressureStr = table.concat(pParts, ",")
                     end
-                    print("RCITY|" .. pid .. "|" .. civName .. "|" .. cityName .. "|" .. relName .. "|" .. pop .. "|" .. followers)
+                    print("RCITY|" .. pid .. "|" .. civName:gsub("|", "/") .. "|" .. cityName .. "|" .. relName .. "|" .. pop .. "|" .. followers .. "|" .. cx .. "," .. cy .. "|" .. (isCS and "1" or "0") .. "|" .. pressureStr)
                 end
             end
         end
@@ -335,12 +393,12 @@ local relTotals = {}
 local nMajors = 0
 for i = 0, 62 do
     local p = Players[i]
-    if p and p:IsMajor() and p:IsAlive() and (i == me or pDiplo:HasMet(i)) then
+    if p and p:IsMajor() and p:IsAlive() then
         nMajors = nMajors + 1
         local majRel = p:GetReligion():GetReligionInMajorityOfCities()
         if majRel >= 0 then
             local r = GameInfo.Religions[majRel]
-            local rName = r and Locale.Lookup(r.Name) or "Unknown"
+            local rName = r and Locale.Lookup(r.Name):gsub("|", "/") or "Unknown"
             relTotals[rName] = (relTotals[rName] or 0) + 1
         end
     end
@@ -368,6 +426,13 @@ def parse_religion_status_response(lines: list[str]) -> ReligionStatus:
                                 followers[name] = int(count)
                             except ValueError:
                                 pass
+                cx, cy = -1, -1
+                if len(parts) > 7 and "," in parts[7]:
+                    xs, ys = parts[7].split(",", 1)
+                    try:
+                        cx, cy = int(xs), int(ys)
+                    except ValueError:
+                        pass
                 cities.append(
                     CityReligionInfo(
                         player_id=int(parts[1]),
@@ -376,6 +441,10 @@ def parse_religion_status_response(lines: list[str]) -> ReligionStatus:
                         majority_religion=parts[4],
                         population=int(parts[5]),
                         followers=followers,
+                        x=cx,
+                        y=cy,
+                        is_city_state=len(parts) > 8 and parts[8] == "1",
+                        pressure_per_turn=parts[9] if len(parts) > 9 else "",
                     )
                 )
         elif line.startswith("RSUMMARY|"):

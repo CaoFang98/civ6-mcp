@@ -967,6 +967,11 @@ class GameState:
         lines = await self.conn.execute_write(lua)
         return lq.parse_policies_response(lines)
 
+    async def get_governments(self) -> list[lq.GovernmentOption]:
+        lua = lq.build_available_governments_query()
+        lines = await self.conn.execute_write(lua)
+        return lq.parse_available_governments_response(lines)
+
     async def set_policies(self, assignments: dict[int, str]) -> str:
         lua = lq.build_set_policies(assignments)
         lines = await self.conn.execute_write(lua)

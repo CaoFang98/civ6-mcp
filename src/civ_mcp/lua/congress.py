@@ -47,7 +47,7 @@ if ress then
             if res.ChosenThing then
                 if res.TargetType == "PlayerType" then
                     local pid = tonumber(res.ChosenThing)
-                    if pid and PlayerConfigurations[pid] and pDiplo:HasMet(pid) then
+                    if pid and PlayerConfigurations[pid] and (pid == me or pDiplo:HasMet(pid)) then
                         chosen = Locale.Lookup(PlayerConfigurations[pid]:GetCivilizationShortDescription())
                     else
                         chosen = "Unmet Player"
@@ -68,7 +68,7 @@ if ress then
                     -- PlayerType: targets are player IDs (numbers)
                     local pid = tonumber(tgt)
                     tId = tostring(pid or (ti - 1))
-                    if pid and PlayerConfigurations[pid] and pDiplo:HasMet(pid) then
+                    if pid and PlayerConfigurations[pid] and (pid == me or pDiplo:HasMet(pid)) then
                         tName = Locale.Lookup(PlayerConfigurations[pid]:GetCivilizationShortDescription())
                     else
                         tName = "Unmet Player"
@@ -95,8 +95,22 @@ if inSession then
         for _, prop in ipairs(props) do
             local sid = prop.SenderID or -1
             local tid = prop.TargetID or -1
-            local sName = sid >= 0 and Locale.Lookup(PlayerConfigurations[sid]:GetCivilizationShortDescription()) or "Unknown"
-            local tName = tid >= 0 and Locale.Lookup(PlayerConfigurations[tid]:GetCivilizationShortDescription()) or "Unknown"
+            local sName = "Unknown"
+            if sid >= 0 and PlayerConfigurations[sid] then
+                if sid == me or pDiplo:HasMet(sid) then
+                    sName = Locale.Lookup(PlayerConfigurations[sid]:GetCivilizationShortDescription())
+                else
+                    sName = "Unmet Player"
+                end
+            end
+            local tName = "Unknown"
+            if tid >= 0 and PlayerConfigurations[tid] then
+                if tid == me or pDiplo:HasMet(tid) then
+                    tName = Locale.Lookup(PlayerConfigurations[tid]:GetCivilizationShortDescription())
+                else
+                    tName = "Unmet Player"
+                end
+            end
             local pType = prop.Type or 0
             local desc = prop.Description and Locale.Lookup(prop.Description) or ""
             desc = desc:gsub("|", "/"):gsub("~", "-")

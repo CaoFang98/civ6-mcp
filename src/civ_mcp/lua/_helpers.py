@@ -202,3 +202,79 @@ for _, vt in ipairs(_vtypes) do
         if ok and en then print("VENABLED|" .. vt) end
     end
 end"""
+
+# Foreign unit visibility check — enforces plot IsVisible, hides foreign spies,
+# and guards stealth naval raiders unless revealed by an adjacent unit/city or
+# detector. Expects PlayersVisibility[Game.GetLocalPlayer()] to be available.
+_LUA_UNIT_VISIBLE = """\
+local _meVis = Game.GetLocalPlayer()
+local _pVisU = PlayersVisibility[_meVis]
+local _stealthTypes = {
+    UNIT_PRIVATEER = true,
+    UNIT_SUBMARINE = true,
+    UNIT_GERMAN_UBOAT = true,
+    UNIT_NUCLEAR_SUBMARINE = true,
+}
+local function unitVisibleToMe(u, ux, uy)
+    if not u then return false end
+    local owner = u:GetOwner()
+    if owner == _meVis then return true end
+    local x = ux or u:GetX()
+    local y = uy or u:GetY()
+    if x == nil or y == nil or x == -9999 then return false end
+    if _pVisU and not _pVisU:IsVisible(x, y) then return false end
+    local uInfo = GameInfo.Units[u:GetType()]
+    if uInfo and uInfo.Spy then return false end
+    if uInfo and _stealthTypes[uInfo.UnitType] then
+        local detected = false
+        pcall(function()
+            for _, myU in Players[_meVis]:GetUnits():Members() do
+                local mx, my = myU:GetX(), myU:GetY()
+                if mx and mx ~= -9999 then
+                    local d = Map.GetPlotDistance(mx, my, x, y)
+                    if d <= 1 then detected = true; break end
+                    local mInfo = GameInfo.Units[myU:GetType()]
+                    if mInfo and mInfo.PromotionClass == "PROMOTION_CLASS_NAVAL_MELEE" and d <= 3 then
+                        detected = true; break
+                    end
+                end
+            end
+        end)
+        if not detected then
+            pcall(function()
+                for _, myC in Players[_meVis]:GetCities():Members() do
+                    if Map.GetPlotDistance(myC:GetX(), myC:GetY(), x, y) <= 1 then
+                        detected = true; break
+                    end
+                end
+            end)
+        end
+        if not detected then return false end
+    end
+    return true
+end"""
+
+# Local player civilization + leader traits table (myTraits[TraitType] = true).
+_LUA_PLAYER_TRAITS = """\
+local myTraits = {}
+pcall(function()
+    local _cfg = PlayerConfigurations[Game.GetLocalPlayer()]
+    if _cfg then
+        local _civType = _cfg:GetCivilizationTypeName()
+        local _ldrType = _cfg:GetLeaderTypeName()
+        if _civType and GameInfo.CivilizationTraits then
+            for row in GameInfo.CivilizationTraits() do
+                if row.CivilizationType == _civType and row.TraitType then
+                    myTraits[row.TraitType] = true
+                end
+            end
+        end
+        if _ldrType and GameInfo.LeaderTraits then
+            for row in GameInfo.LeaderTraits() do
+                if row.LeaderType == _ldrType and row.TraitType then
+                    myTraits[row.TraitType] = true
+                end
+            end
+        end
+    end
+end)"""

@@ -92,15 +92,14 @@ for i = 0, 62 do
 end
 local pVis = PlayersVisibility[id]
 local totalPlots = Map.GetPlotCount()
-local revLand, totalLand = 0, 0
+local revLand = 0
 for i = 0, totalPlots - 1 do
     local plot = Map.GetPlotByIndex(i)
-    if not plot:IsWater() then
-        totalLand = totalLand + 1
-        if pVis:IsRevealed(plot:GetX(), plot:GetY()) then revLand = revLand + 1 end
+    if not plot:IsWater() and pVis:IsRevealed(plot:GetX(), plot:GetY()) then
+        revLand = revLand + 1
     end
 end
-print("EXPLORE|" .. revLand .. "|" .. totalLand)
+print("EXPLORE|" .. revLand .. "|0")
 local nMajors = 0
 local nReligions = 0
 for i = 0, 62 do

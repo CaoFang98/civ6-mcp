@@ -218,7 +218,7 @@ async def _check_victory_proximity(gs: GameState) -> list[lq.TurnEvent]:
                         lq.TurnEvent(
                             priority=1,
                             category="victory",
-                            message=f"!! SCIENCE VICTORY IMMINENT: {parts[1]} has {vp}/{needed} space race projects!",
+                            message=f"!! SCIENCE VICTORY IMMINENT: {parts[1]} has {vp}/{needed} light-years!",
                         )
                     )
                 elif vp >= 1:
@@ -226,9 +226,37 @@ async def _check_victory_proximity(gs: GameState) -> list[lq.TurnEvent]:
                         lq.TurnEvent(
                             priority=2,
                             category="victory",
-                            message=f"Science race: {parts[1]} has {vp}/{needed} space race projects.",
+                            message=f"Science race: {parts[1]} exoplanet at {vp}/{needed} light-years.",
                         )
                     )
+        elif line.startswith("CULTURE_THREAT|"):
+            if enabled and "VICTORY_CULTURE" not in enabled:
+                continue
+            parts = line.split("|")
+            if len(parts) >= 4:
+                ft, our_dom = int(parts[2]), int(parts[3])
+                prio = 1 if ft * 4 >= our_dom * 3 else 2
+                events.append(
+                    lq.TurnEvent(
+                        priority=prio,
+                        category="victory",
+                        message=f"Culture race: {parts[1]} has {ft} foreign tourists vs our {our_dom} domestic tourists.",
+                    )
+                )
+        elif line.startswith("DOM_THREAT|"):
+            if enabled and "VICTORY_CONQUEST" not in enabled:
+                continue
+            parts = line.split("|")
+            if len(parts) >= 4:
+                held, total = int(parts[2]), int(parts[3])
+                prio = 1 if held >= total - 1 else 2
+                events.append(
+                    lq.TurnEvent(
+                        priority=prio,
+                        category="victory",
+                        message=f"Domination race: {parts[1]} controls {held}/{total} original capitals.",
+                    )
+                )
     return events
 
 
@@ -625,12 +653,20 @@ async def execute_end_turn(gs: GameState) -> str:
                     continue
 
                 if blocking_type == "ENDTURN_BLOCKING_CONSIDER_GOVERNMENT_CHANGE":
+                    # Mark considered so if the agent decides to keep its current
+                    # government, the next end_turn succeeds — but surface the
+                    # blocker ONCE so the agent explicitly sees the new government.
                     await gs.conn.execute_write(
                         f"local me = Game.GetLocalPlayer(); "
                         f"Players[me]:GetCulture():SetGovernmentChangeConsidered(true); "
                         f'print("OK"); print("{lq.SENTINEL}")'
                     )
-                    resolved_any = True
+                    hard_blockers.append(
+                        (
+                            blocking_type,
+                            f"{blocking_msg or 'New government available'} — call get_governments() to compare options and change_government() to switch, or call end_turn() again to keep your current government.",
+                        )
+                    )
                     continue
 
                 if blocking_type == "ENDTURN_BLOCKING_WORLD_CONGRESS_LOOK":

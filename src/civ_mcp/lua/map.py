@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from civ_mcp.lua._helpers import (
     _LUA_RES_VISIBLE,
+    _LUA_UNIT_VISIBLE,
     SENTINEL,
     _bail,
     _bail_lua,
@@ -152,6 +153,7 @@ local vis = PlayersVisibility[me]
 local pDiplo = Players[me]:GetDiplomacy()
 local pTech = Players[me]:GetTechs()
 {_LUA_RES_VISIBLE}
+{_LUA_UNIT_VISIBLE}
 for dy = -r, r do
     for dx = -r, r do
         local x, y = cx + dx, cy + dy
@@ -198,28 +200,28 @@ for dy = -r, r do
                     imp = GameInfo.Improvements[impIdx].ImprovementType
                     if plot:IsImprovementPillaged() then imp = imp .. ":PILLAGED" end
                 end
-                local freshWater = "0"
-                local yields = "0,0,0,0,0,0"
+                local freshWater = plot:IsFreshWater() and "1" or "0"
+                local yields = plot:GetYield(0) .. "," .. plot:GetYield(1) .. "," .. plot:GetYield(2) .. "," .. plot:GetYield(3) .. "," .. plot:GetYield(4) .. "," .. plot:GetYield(5)
                 local unitStr = "none"
                 local visTag = "revealed"
                 if visible then
                     visTag = "visible"
-                    freshWater = plot:IsFreshWater() and "1" or "0"
-                    yields = plot:GetYield(0) .. "," .. plot:GetYield(1) .. "," .. plot:GetYield(2) .. "," .. plot:GetYield(3) .. "," .. plot:GetYield(4) .. "," .. plot:GetYield(5)
                     local uParts = {{}}
                     for i = 0, 63 do
                         if i ~= me and Players[i] and Players[i]:IsAlive() then
                             local units = Players[i]:GetUnits()
                             if units then
                                 for _, u in units:Members() do
-                                    if u:GetX() == x and u:GetY() == y then
+                                    if u:GetX() == x and u:GetY() == y and unitVisibleToMe(u, x, y) then
                                         local entry = GameInfo.Units[u:GetType()]
                                         local ut = entry and entry.UnitType or "UNKNOWN"
                                         local label = ""
                                         if i == 63 then label = "Barbarian"
-                                        else
+                                        elseif pDiplo and pDiplo:HasMet(i) then
                                             local oCfg = PlayerConfigurations[i]
                                             label = Locale.Lookup(oCfg:GetCivilizationShortDescription())
+                                        else
+                                            label = "Unmet"
                                         end
                                         table.insert(uParts, label .. " " .. ut:gsub("UNIT_", ""))
                                     end
@@ -262,7 +264,35 @@ for dy = -r, r do
                     end
                     if routeType >= 0 then moveCost = 1 end
                 end
-                print(x .. "," .. y .. "|" .. terrain .. "|" .. feature .. "|" .. resource .. "|" .. hills .. "|" .. river .. "|" .. coastal .. "|" .. imp .. "|" .. owner .. "|" .. unitStr .. "|" .. visTag .. "|" .. freshWater .. "|" .. yields .. "|" .. distName .. "|" .. ownerName .. "|" .. myUnitStr .. "|" .. routeType .. "|" .. moveCost)
+                local appealStr = ""
+                if not plot:IsWater() and not plot:IsMountain() then
+                    pcall(function() appealStr = tostring(plot:GetAppeal()) end)
+                end
+                local contStr = ""
+                pcall(function()
+                    local ct = plot:GetContinentType()
+                    if ct and ct >= 0 and GameInfo.Continents[ct] then
+                        contStr = Locale.Lookup(GameInfo.Continents[ct].Description):gsub("|", "/")
+                    end
+                end)
+                local wonderStr = ""
+                pcall(function()
+                    local wt = plot:GetWonderType()
+                    if wt and wt >= 0 and GameInfo.Buildings[wt] then
+                        local wDone = plot:IsWonderComplete() and "1" or "0"
+                        wonderStr = GameInfo.Buildings[wt].BuildingType .. ":" .. wDone
+                    end
+                end)
+                local cliffStr = "0"
+                pcall(function() if plot:IsCliff() then cliffStr = "1" end end)
+                local lowStr = "-1:0:0"
+                pcall(function()
+                    local ll = TerrainManager.GetCoastalLowlandType and TerrainManager.GetCoastalLowlandType(plotIdx) or -1
+                    local fl = (TerrainManager.IsFlooded and TerrainManager.IsFlooded(plotIdx)) and "1" or "0"
+                    local sb = (TerrainManager.IsSubmerged and TerrainManager.IsSubmerged(plotIdx)) and "1" or "0"
+                    lowStr = tostring(ll) .. ":" .. fl .. ":" .. sb
+                end)
+                print(x .. "," .. y .. "|" .. terrain .. "|" .. feature .. "|" .. resource .. "|" .. hills .. "|" .. river .. "|" .. coastal .. "|" .. imp .. "|" .. owner .. "|" .. unitStr .. "|" .. visTag .. "|" .. freshWater .. "|" .. yields .. "|" .. distName .. "|" .. ownerName .. "|" .. myUnitStr .. "|" .. routeType .. "|" .. moveCost .. "|" .. appealStr .. "|" .. contStr .. "|" .. wonderStr .. "|" .. cliffStr .. "|" .. lowStr)
             end
         end
     end
@@ -277,6 +307,7 @@ def build_strategic_map_query() -> str:
 local me = Game.GetLocalPlayer()
 local vis = PlayersVisibility[me]
 local pTech = Players[me]:GetTechs()
+{RES_VISIBLE}
 local w, h = Map.GetGridSize()
 -- Hex direction offsets (NE, E, SE, SW, W, NW) for offset coords
 local dirs = {{0,-1},{1,0},{0,1},{-1,1},{-1,0},{0,-1}}
@@ -318,23 +349,15 @@ for y = 0, h - 1 do
             local resIdx = plot:GetResourceType()
             if resIdx >= 0 then
                 local res = GameInfo.Resources[resIdx]
-                if res and res.ResourceClassType ~= "RESOURCECLASS_BONUS" then
-                    -- Check tech visibility
-                    local visible = true
-                    if res.PrereqTech then
-                        local t = GameInfo.Technologies[res.PrereqTech]
-                        if t and not pTech:HasTech(t.Index) then visible = false end
-                    end
-                    if visible then
-                        print("UNCLAIMED|" .. res.ResourceType .. "|" .. x .. "," .. y .. "|" .. res.ResourceClassType)
-                    end
+                if res and res.ResourceClassType ~= "RESOURCECLASS_BONUS" and resVisible(res) then
+                    print("UNCLAIMED|" .. res.ResourceType .. "|" .. x .. "," .. y .. "|" .. res.ResourceClassType)
                 end
             end
         end
     end
 end
 print("{SENTINEL}")
-""".replace("{SENTINEL}", SENTINEL)
+""".replace("{SENTINEL}", SENTINEL).replace("{RES_VISIBLE}", _LUA_RES_VISIBLE)
 
 
 def parse_strategic_map_response(lines: list[str]) -> StrategicMapData:
@@ -469,6 +492,7 @@ def build_global_settle_scan() -> str:
 local me = Game.GetLocalPlayer()
 local vis = PlayersVisibility[me]
 local pTech = Players[me]:GetTechs()
+{RES_VISIBLE}
 local w, h = Map.GetGridSize()
 {_SETTLE_PREAMBLE}
 for y = 0, h - 1 do
@@ -567,7 +591,7 @@ for _, city in ipairs(myCities) do
     end
 end
 print("{SENTINEL}")
-""".replace("{SENTINEL}", SENTINEL)
+""".replace("{SENTINEL}", SENTINEL).replace("{RES_VISIBLE}", _LUA_RES_VISIBLE)
 
 
 def build_district_advisor_query(city_id: int, district_type: str) -> str:
@@ -589,89 +613,35 @@ end
 local targets = CityManager.GetOperationTargets(pCity, CityOperationTypes.BUILD, {{[CityOperationTypes.PARAM_DISTRICT_TYPE] = dist.Hash}})
 if targets == nil then {_bail("ERR:NO_TARGETS|No valid placement targets found")} end
 local plotIndices = {{}}
-for k, v in pairs(targets) do
-    if type(v) == "table" then
-        for _, idx in ipairs(v) do table.insert(plotIndices, idx) end
+local validPlots = CityOperationResults and targets[CityOperationResults.PLOTS] or nil
+if type(validPlots) == "table" then
+    for _, idx in ipairs(validPlots) do table.insert(plotIndices, idx) end
+else
+    for k, v in pairs(targets) do
+        if type(v) == "table" then
+            for _, idx in ipairs(v) do table.insert(plotIndices, idx) end
+        end
     end
 end
 if #plotIndices == 0 then {_bail("ERR:NO_TILES|No valid placement tiles found")} end
 local results = {{}}
-local dType = "{district_type}"
+local cityIdNum = pCity:GetID()
 for _, pIdx in ipairs(plotIndices) do
     local plot = Map.GetPlotByIndex(pIdx)
-    if plot and not plot:IsWater() and not plot:IsImpassable() and not plot:IsMountain() then
+    if plot and not plot:IsImpassable() and not plot:IsMountain() then
         local px, py = plot:GetX(), plot:GetY()
-        local adj_s, adj_p, adj_g, adj_f, adj_c = 0, 0, 0, 0, 0
-        local mountains, jungles, forests, districts, rivers = 0, 0, 0, 0, 0
-        local wonders, mines, quarries, harbors, aqueducts, ent_complex = 0, 0, 0, 0, 0, 0
-        local geothermal, reefs, nat_wonders, sea_resources = 0, 0, 0, 0
-        local isRiver = plot:IsRiver()
-        if isRiver then rivers = 1 end
-        for d = 0, 5 do
-            local adj = Map.GetAdjacentPlot(px, py, d)
-            if adj then
-                if adj:IsMountain() then mountains = mountains + 1 end
-                local feat = adj:GetFeatureType()
-                if feat >= 0 then
-                    local fInfo = GameInfo.Features[feat]
-                    if fInfo then
-                        local fn = fInfo.FeatureType
-                        if fn == "FEATURE_JUNGLE" then jungles = jungles + 1
-                        elseif fn == "FEATURE_FOREST" then forests = forests + 1
-                        elseif fn == "FEATURE_GEOTHERMAL_FISSURE" then geothermal = geothermal + 1
-                        elseif fn == "FEATURE_REEF" then reefs = reefs + 1
-                        elseif fInfo.NaturalWonder then nat_wonders = nat_wonders + 1
-                        end
-                    end
-                end
-                local distId = adj:GetDistrictType()
-                if distId >= 0 then
-                    districts = districts + 1
-                    local dInfo = GameInfo.Districts[distId]
-                    if dInfo then
-                        local dn = dInfo.DistrictType
-                        if dn == "DISTRICT_HARBOR" then harbors = harbors + 1
-                        elseif dn == "DISTRICT_AQUEDUCT" then aqueducts = aqueducts + 1
-                        elseif dn == "DISTRICT_ENTERTAINMENT_COMPLEX" or dn == "DISTRICT_WATER_ENTERTAINMENT_COMPLEX" then ent_complex = ent_complex + 1
-                        end
-                    end
-                end
-                local imp = adj:GetImprovementType()
-                if imp >= 0 then
-                    local iInfo = GameInfo.Improvements[imp]
-                    if iInfo then
-                        local in2 = iInfo.ImprovementType
-                        if in2 == "IMPROVEMENT_MINE" then mines = mines + 1
-                        elseif in2 == "IMPROVEMENT_QUARRY" then quarries = quarries + 1
-                        end
-                    end
-                end
-                local res = adj:GetResourceType()
-                if res >= 0 then
-                    local rInfo = GameInfo.Resources[res]
-                    if rInfo and adj:IsWater() and resVisible(rInfo) then
-                        sea_resources = sea_resources + 1
-                    end
-                end
-                local wid = adj:GetWonderType()
-                if wid >= 0 then wonders = wonders + 1 end
-            end
-        end
-        if dType == "DISTRICT_CAMPUS" then
-            adj_s = mountains + math.floor(jungles / 2) + geothermal * 2 + reefs * 2 + nat_wonders * 2
-        elseif dType == "DISTRICT_HOLY_SITE" then
-            adj_f = mountains + math.floor(forests / 2) + nat_wonders * 2
-        elseif dType == "DISTRICT_INDUSTRIAL_ZONE" then
-            adj_p = mines + quarries + aqueducts * 2
-        elseif dType == "DISTRICT_COMMERCIAL_HUB" then
-            if rivers > 0 then adj_g = adj_g + 2 end
-            adj_g = adj_g + harbors * 2
-        elseif dType == "DISTRICT_THEATER" then
-            adj_c = wonders + ent_complex * 2
-        elseif dType == "DISTRICT_HARBOR" then
-            adj_g = sea_resources
-        end
-        local total = adj_s + adj_p + adj_g + adj_f + adj_c
+        -- Engine-native adjacency yields (exact match to in-game green +N overlay,
+        -- works for ALL civs/uniques/water districts/Ley Lines/Dams/Canals/Pantheons).
+        local adj_food, adj_p, adj_g, adj_s, adj_c, adj_f = 0, 0, 0, 0, 0, 0
+        pcall(function()
+            adj_food = plot:GetAdjacencyYield(me, cityIdNum, dist.Index, 0) or 0
+            adj_p    = plot:GetAdjacencyYield(me, cityIdNum, dist.Index, 1) or 0
+            adj_g    = plot:GetAdjacencyYield(me, cityIdNum, dist.Index, 2) or 0
+            adj_s    = plot:GetAdjacencyYield(me, cityIdNum, dist.Index, 3) or 0
+            adj_c    = plot:GetAdjacencyYield(me, cityIdNum, dist.Index, 4) or 0
+            adj_f    = plot:GetAdjacencyYield(me, cityIdNum, dist.Index, 5) or 0
+        end)
+        local total = adj_food + adj_s + adj_p + adj_g + adj_f + adj_c
         local terrain = ""
         local tInfo = GameInfo.Terrains[plot:GetTerrainType()]
         if tInfo then terrain = Locale.Lookup(tInfo.Name) end
@@ -679,13 +649,17 @@ for _, pIdx in ipairs(plotIndices) do
         local fInfo2 = nil
         if plot:GetFeatureType() >= 0 then fInfo2 = GameInfo.Features[plot:GetFeatureType()] end
         if fInfo2 then terrain = terrain .. " " .. Locale.Lookup(fInfo2.Name) end
-        table.insert(results, {{x=px, y=py, s=adj_s, p=adj_p, g=adj_g, f=adj_f, c=adj_c, total=total, terrain=terrain}})
+        local app = (not plot:IsWater()) and plot:GetAppeal() or nil
+        if app ~= nil and (dist.DistrictType == "DISTRICT_NEIGHBORHOOD" or dist.DistrictType == "DISTRICT_PRESERVE" or dist.DistrictType == "DISTRICT_MBANZA") then
+            terrain = terrain .. " (Appeal:" .. app .. ")"
+        end
+        table.insert(results, {{x=px, y=py, s=adj_s, p=adj_p, g=adj_g, f=adj_f, c=adj_c, food=adj_food, total=total, terrain=terrain:gsub("|", "/")}})
     end
 end
 table.sort(results, function(a, b) return a.total > b.total end)
 for i = 1, math.min(#results, 10) do
     local r = results[i]
-    print("DPLOT|" .. r.x .. "," .. r.y .. "|" .. r.s .. "|" .. r.p .. "|" .. r.g .. "|" .. r.f .. "|" .. r.c .. "|" .. r.total .. "|" .. r.terrain)
+    print("DPLOT|" .. r.x .. "," .. r.y .. "|" .. r.s .. "|" .. r.p .. "|" .. r.g .. "|" .. r.f .. "|" .. r.c .. "|" .. r.total .. "|" .. r.terrain .. "|" .. r.food)
 end
 print("{SENTINEL}")
 """
@@ -908,6 +882,35 @@ def parse_map_response(lines: list[str]) -> list[TileInfo]:
                 movement_cost = int(parts[17])
             except ValueError:
                 pass
+        appeal: int | None = None
+        if len(parts) > 18 and parts[18]:
+            try:
+                appeal = int(parts[18])
+            except ValueError:
+                pass
+        continent = parts[19] if len(parts) > 19 and parts[19] else None
+        wonder: str | None = None
+        wonder_complete = False
+        if len(parts) > 20 and parts[20]:
+            if ":" in parts[20]:
+                w_name, w_done = parts[20].split(":", 1)
+                wonder = w_name or None
+                wonder_complete = w_done == "1"
+            else:
+                wonder = parts[20]
+        is_cliff = len(parts) > 21 and parts[21] == "1"
+        lowland_level = -1
+        is_flooded = False
+        is_submerged = False
+        if len(parts) > 22 and parts[22]:
+            lp = parts[22].split(":")
+            if len(lp) >= 3:
+                try:
+                    lowland_level = int(lp[0])
+                except ValueError:
+                    pass
+                is_flooded = lp[1] == "1"
+                is_submerged = lp[2] == "1"
         tiles.append(
             TileInfo(
                 x=int(x_str),
@@ -933,6 +936,14 @@ def parse_map_response(lines: list[str]) -> list[TileInfo]:
                 own_units=own_unit_list,
                 route_type=route_type,
                 movement_cost=movement_cost,
+                appeal=appeal,
+                continent=continent,
+                wonder=wonder,
+                wonder_complete=wonder_complete,
+                is_cliff=is_cliff,
+                lowland_level=lowland_level,
+                is_flooded=is_flooded,
+                is_submerged=is_submerged,
             )
         )
     return tiles
@@ -979,7 +990,7 @@ def build_stockpile_query() -> str:
 local me = Game.GetLocalPlayer()
 local pRes = Players[me]:GetResources()
 for row in GameInfo.Resources() do
-    if row.ResourceClassType == "RESOURCECLASS_STRATEGIC" and pRes:IsResourceVisible(row.Index) then
+    if row.ResourceClassType == "RESOURCECLASS_STRATEGIC" and pRes:IsResourceVisible(row.Hash) then
         local amt = pRes:GetResourceAmount(row.Index)
         local cap = pRes:GetResourceStockpileCap(row.Index)
         local accum = pRes:GetResourceAccumulationPerTurn(row.Index)
@@ -990,7 +1001,7 @@ for row in GameInfo.Resources() do
     end
 end
 print("{SENTINEL}")
-""".replace("{SENTINEL}", SENTINEL)
+""".replace("{SENTINEL}", SENTINEL).replace("{RES_VISIBLE}", _LUA_RES_VISIBLE)
 
 
 def parse_stockpile_response(lines: list[str]) -> list[ResourceStockpile]:
@@ -1101,6 +1112,10 @@ def parse_district_advisor_response(lines: list[str]) -> list[DistrictPlacement]
                     adjacency["faith"] = f
                 if c:
                     adjacency["culture"] = c
+                if len(parts) > 9 and parts[9]:
+                    food = int(parts[9])
+                    if food:
+                        adjacency["food"] = food
                 results.append(
                     DistrictPlacement(
                         x=int(coords[0]),
@@ -1232,7 +1247,7 @@ for i = 0, 62 do
     end
 end
 print("{SENTINEL}")
-""".replace("{SENTINEL}", SENTINEL)
+""".replace("{SENTINEL}", SENTINEL).replace("{RES_VISIBLE}", _LUA_RES_VISIBLE)
 
 
 def parse_static_map_dump(lines: list[str]) -> StaticMapDump:
@@ -1390,7 +1405,7 @@ for idx = 0, Map.GetPlotCount() - 1 do
 end
 print("REVEALED|" .. table.concat(parts, ";"))
 print("{SENTINEL}")
-""".replace("{SENTINEL}", SENTINEL)
+""".replace("{SENTINEL}", SENTINEL).replace("{RES_VISIBLE}", _LUA_RES_VISIBLE)
 
 
 def parse_revealed_tiles_seed(lines: list[str]) -> set[tuple[int, int]]:

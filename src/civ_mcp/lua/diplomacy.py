@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
-from civ_mcp.lua._helpers import SENTINEL, _bail, _bail_lua, _lua_close_diplo_session
+from civ_mcp.lua._helpers import (
+    _LUA_RES_VISIBLE,
+    SENTINEL,
+    _bail,
+    _bail_lua,
+    _lua_close_diplo_session,
+)
 from civ_mcp.lua.models import (
     AgendaInfo,
     CivInfo,
@@ -505,8 +511,11 @@ def build_deal_options_query(other_player_id: int) -> str:
 local me = Game.GetLocalPlayer()
 local target = {other_player_id}
 local pDiplo = Players[me]:GetDiplomacy()
+local pTech = Players[me]:GetTechs()
+{_LUA_RES_VISIBLE}
 if not Players[target] or not Players[target]:IsAlive() then {_bail(f"ERR:INVALID_PLAYER|Player {other_player_id} not found")} end
 if not pDiplo:HasMet(target) then {_bail(f"ERR:NOT_MET|Have not met player {other_player_id}")} end
+if pDiplo:IsAtWarWith(target) then {_bail(f"ERR:AT_WAR|Cannot view normal trade options while at war with player {other_player_id}; use propose_peace for peace negotiations")} end
 local name = Locale.Lookup(PlayerConfigurations[target]:GetCivilizationShortDescription())
 print("CIV|" .. target .. "|" .. name:gsub("|","/"))
 local ourGold = math.floor(Players[me]:GetTreasury():GetGoldBalance())
@@ -519,17 +528,18 @@ local theirFavor = 0
 pcall(function() theirFavor = math.floor(Players[target]:GetFavor() or 0) end)
 print("ECON|" .. ourGold .. "|" .. ourGPT .. "|" .. ourFavor .. "|" .. theirGold .. "|" .. theirGPT .. "|" .. theirFavor)
 for row in GameInfo.Resources() do
-    local ourAmt = Players[me]:GetResources():GetResourceAmount(row.Index)
-    local theirAmt = Players[target]:GetResources():GetResourceAmount(row.Index)
-    if ourAmt > 0 or theirAmt > 0 then
-        local rClass = row.ResourceClassType or ""
-        local rName = Locale.Lookup(row.Name)
-        print("RES|" .. rName:gsub("|","/") .. "|" .. row.ResourceType .. "|" .. rClass .. "|" .. ourAmt .. "|" .. theirAmt)
+    if resVisible(row) then
+        local ourAmt = Players[me]:GetResources():GetResourceAmount(row.Index)
+        local theirAmt = Players[target]:GetResources():GetResourceAmount(row.Index)
+        if ourAmt > 0 or theirAmt > 0 then
+            local rClass = row.ResourceClassType or ""
+            local rName = Locale.Lookup(row.Name)
+            print("RES|" .. rName:gsub("|","/") .. "|" .. row.ResourceType .. "|" .. rClass .. "|" .. ourAmt .. "|" .. theirAmt)
+        end
     end
 end
 local hasOB = false
 pcall(function() hasOB = pDiplo:HasOpenBordersFrom(target) end)
-if not hasOB then pcall(function() hasOB = pDiplo:GetVisibilityOn(target) >= 2 end) end
 print("OB|" .. (hasOB and "1" or "0"))
 local ai = Players[target]:GetDiplomaticAI()
 local stateIdx = ai:GetDiplomaticStateIndex(me)

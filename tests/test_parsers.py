@@ -443,7 +443,7 @@ class TestGovernorsSecretSocieties:
 
 
 class TestFogOfWarInformationBoundaries:
-    def test_victory_demographics_and_proximity_filter_unmet_civs(self):
+    def test_victory_world_rankings_1to1_and_no_demographics(self):
         from civ_mcp.lua.victory import (
             build_victory_progress_query,
             build_victory_proximity_query,
@@ -452,39 +452,47 @@ class TestFogOfWarInformationBoundaries:
         from civ_mcp.narrate import narrate_victory_progress
 
         vp_lua = build_victory_progress_query()
-        # Demographics collection must sit inside `if met then` (not after it)
-        demo_pos = vp_lua.index("-- Demographics:")
-        met_pos = vp_lua.index("if met then")
-        assert demo_pos > met_pos
-        between = vp_lua[met_pos:demo_pos]
-        # Verify the `if met then` block has not closed before Demographics
-        assert "\n        end\n" not in between
+        # Civ-5 style DEMOGRAPHICS and rival fogged spaceports must be removed
+        assert "emitDemo(" not in vp_lua
+        assert "DEMO|" not in vp_lua
+        assert "PROJECT_LAUNCH_MARS_BASE" in vp_lua
+        assert "GetNumProjectsAdvanced" in vp_lua
+        assert "GetTouristsTo" in vp_lua
+        # Unmet players appear anonymously in World Rankings while HUD Ribbon stats stay gated
+        assert "Unmet Player #" in vp_lua
+        assert "if met then" in vp_lua
 
         prox_lua = build_victory_proximity_query()
-        assert "(i == me or pDiplo:HasMet(i))" in prox_lua
-        assert "Unknown civilization|" not in prox_lua
+        assert "CULTURE_THREAT|" in prox_lua
+        assert "DOM_THREAT|" in prox_lua
+        assert "Unmet Player #" in prox_lua
 
-        # When 0 rivals are met, narration should not fabricate unmet rankings
+        # Parse 1 met local player + 1 unmet anonymous rival
         vp = parse_victory_progress_response(
             [
-                "VENABLED|VICTORY_TECHNOLOGY|1",
-                "VENABLED|VICTORY_CONQUEST|1",
-                "PLAYER|0|英国|16|0|25|0|0|34|2|1|0|0|0|1|4.5|1.8|5.0|1",
+                "VENABLED|VICTORY_TECHNOLOGY",
+                "VENABLED|VICTORY_CULTURE",
+                "VENABLED|VICTORY_CONQUEST",
+                "PLAYER|0|英国|16|0|50|0|4|34|2|1|0|3|false|1|4.5|1.8|5.0|1|1|5|0|1|65|0|0|0",
+                "PLAYER|1|Unmet Player #1|42|0|50|0|12|0|5|0|0|10|false|0|0.0|0.0|0.0|0|0|2|0|1|0|0|0|0",
                 "CAPITAL|英国|true",
-                "DEMO|Population|1|3.0|3.0|3.0|3.0",
-                "DEMO|Soldiers|1|34.0|34.0|34.0|34.0",
+                "CAPITAL|Unmet Player #1|true",
             ]
         )
         text = narrate_victory_progress(vp)
-        assert "DEMOGRAPHICS (met civilizations — no rivals met yet)" in text
-        assert "DEMOGRAPHICS (all civilizations)" not in text
-        assert "No rivals met yet" in text
+        assert "DEMOGRAPHICS" not in text
+        assert "#1 Unmet Player #1: 42" in text
+        assert "#2 英国: 16" in text
+        assert "HUD RIBBON (no rival civilizations met yet)" in text
+        assert "Our progress: 5/11 foreign tourists" in text
 
     def test_resource_visibility_uses_native_is_resource_visible(self):
         from civ_mcp.lua._helpers import _LUA_RES_VISIBLE
         from civ_mcp.lua.map import (
             build_district_advisor_query,
             build_purchasable_tiles_query,
+            build_stockpile_query,
+            build_strategic_map_query,
             build_wonder_advisor_query,
         )
 
@@ -494,16 +502,32 @@ class TestFogOfWarInformationBoundaries:
             build_district_advisor_query(65536, "DISTRICT_HARBOR"),
             build_wonder_advisor_query(65536, "BUILDING_PYRAMIDS"),
             build_purchasable_tiles_query(65536),
+            build_strategic_map_query(),
         ):
             assert "IsResourceVisible" in lua
             assert "resVisible(" in lua
+        assert "IsResourceVisible(row.Hash)" in build_stockpile_query()
 
     def test_city_states_great_people_trade_religion_and_map_mask_unmet_info(self):
+        from civ_mcp.lua.cities import build_cities_query
+        from civ_mcp.lua.congress import build_world_congress_query
+        from civ_mcp.lua.diplomacy import build_deal_options_query
         from civ_mcp.lua.economy import build_trade_destinations_query
         from civ_mcp.lua.governance import build_city_states_query
         from civ_mcp.lua.great_people import build_great_people_query
         from civ_mcp.lua.map import build_found_city, build_map_area_query
-        from civ_mcp.lua.religion import build_religion_status_query
+        from civ_mcp.lua.notifications import build_notifications_query
+        from civ_mcp.lua.overview import build_overview_query
+        from civ_mcp.lua.religion import (
+            build_pantheon_status_query,
+            build_religion_status_query,
+        )
+        from civ_mcp.lua.units import (
+            build_combat_estimate_query,
+            build_threat_scan_query,
+            build_unit_position_query,
+            build_units_query,
+        )
 
         cs_lua = build_city_states_query()
         assert "if suzID == me or pDiplo:HasMet(suzID)" in cs_lua
@@ -518,12 +542,255 @@ class TestFogOfWarInformationBoundaries:
         assert "pVis:IsRevealed(cx, cy)" in trade_lua
 
         rel_lua = build_religion_status_query()
-        assert "and (i == me or pDiplo:HasMet(i))" in rel_lua
+        assert "pid == me or pDiplo:HasMet(pid)" in rel_lua
+        assert "pVis:IsRevealed(cx, cy)" in rel_lua
 
         map_lua = build_map_area_query(10, 10, 2)
         assert "pDiplo:HasMet(owner)" in map_lua
         assert '"Unmet Civilization"' in map_lua
+        assert "unitVisibleToMe(" in map_lua
 
         found_lua = build_found_city(1)
         assert "vis:IsRevealed(c:GetX(), c:GetY())" in found_lua
         assert '"an unseen city"' in found_lua
+
+        # New Batch 1 leak closures
+        cities_lua = build_cities_query()
+        assert "d >= 1 and d <= 2" in cities_lua
+        assert "isHostile and unitVisibleToMe(" in cities_lua
+
+        assert "unitVisibleToMe(" in build_units_query()
+        assert "unitVisibleToMe(" in build_threat_scan_query()
+        assert "river -5" in build_combat_estimate_query(1, 5, 5)
+        assert "pVis:IsRevealed(" in build_unit_position_query(1, 5, 5)
+        assert "locRevealed" in build_notifications_query()
+        assert "ERR:AT_WAR" in build_deal_options_query(1)
+        assert "resVisible(row)" in build_deal_options_query(1)
+        wc_lua = build_world_congress_query()
+        assert "pid == me or pDiplo:HasMet(pid)" in wc_lua
+        assert "sid == me or pDiplo:HasMet(sid)" in wc_lua
+        assert "faith >= minFaith" in build_pantheon_status_query()
+        assert 'print("EXPLORE|" .. revLand .. "|0")' in build_overview_query()
+
+
+class TestBatch1And2UIAlignment:
+    def test_tech_civics_unlocks_and_turns_formula(self):
+        from civ_mcp.lua.tech import build_tech_civics_query, parse_tech_civics_response
+        from civ_mcp.narrate import narrate_tech_civics
+
+        lua = build_tech_civics_query()
+        assert "myTraits" in lua
+        assert "civicUnlocks" in lua
+        assert "Improvement_BonusYieldChanges" in lua
+        assert "math.max(0, cost - currentProg)" in lua
+        assert "COMPLETED_TECHS|" in lua
+
+        tc = parse_tech_civics_response(
+            [
+                "CURRENT|Mining|3|Code of Laws|2",
+                "COMPLETED|1|0",
+                "COMPLETED_TECHS|Pottery",
+                "TECH|Mining|TECH_MINING|25|40|3|BOOSTED|Build a quarry|Mine; Harvest/Remove Woods||ERA_ANCIENT|40",
+                "CIVIC|Code of Laws|CIVIC_CODE_OF_LAWS|20|50|2|UNBOOSTED|||ERA_ANCIENT|Policy[MILITARY]: Discipline (+5 vs Barbs); Policy[ECONOMIC]: Urban Planning (+1 Prod)|40",
+                "LOCKED_CIVIC|Craftsmanship|CIVIC_CRAFTSMANSHIP|Code of Laws|ERA_ANCIENT|UNBOOSTED|Improve 3 tiles|40|Policy[MILITARY]: Agoge (+50% melee/ranged)",
+            ]
+        )
+        assert tc.completed_techs == ["Pottery"]
+        assert "Discipline" in tc.available_civics[0].unlocks
+        text = narrate_tech_civics(tc)
+        assert "Completed techs (1): Pottery" in text
+        assert "Policy[MILITARY]: Discipline" in text
+        assert "[cost 40]" in text
+        # Boosted tech should not re-print trigger hint
+        assert "Build a quarry" not in text
+
+    def test_policies_and_governments_alignment(self):
+        from civ_mcp.lua.governance import (
+            build_available_governments_query,
+            build_policies_query,
+            parse_available_governments_response,
+            parse_policies_response,
+        )
+        from civ_mcp.narrate import narrate_governments, narrate_policies
+
+        assert "GetCostToUnlockPolicies" in build_policies_query()
+        assert "GetAnarchyTurns" in build_available_governments_query()
+
+        pol = parse_policies_response(
+            [
+                "GOV|GOVERNMENT_CHIEFDOM|Chiefdom|2|+0|Legacy none|0|50|0|0|1",
+                "SLOT|0|SLOT_MILITARY|POLICY_DISCIPLINE|Discipline|+5 CS vs Barbarians",
+                "AVAIL|POLICY_DISCIPLINE|Discipline|+5 CS vs Barbarians|SLOT_MILITARY|1",
+                "AVAIL|POLICY_SURVEY|Survey|Double XP for recon|SLOT_MILITARY|0",
+            ]
+        )
+        ptxt = narrate_policies(pol)
+        assert "+5 CS vs Barbarians" in ptxt
+        assert "unlocking costs 50 gold" in ptxt
+        assert "[SLOTTED]" in ptxt
+
+        govs = parse_available_governments_response(
+            [
+                "GOV|GOVERNMENT_CHIEFDOM|0|CURRENT|Chiefdom|SLOT_MILITARY,SLOT_ECONOMIC|None||GOVERNMENT_TIER_0|0",
+                "GOV|GOVERNMENT_OLIGARCHY|1|AVAILABLE|Oligarchy|SLOT_MILITARY,SLOT_ECONOMIC,SLOT_DIPLOMATIC,SLOT_WILDCARD|+4 Melee CS|+20% XP|GOVERNMENT_TIER_1|2",
+            ]
+        )
+        gtxt = narrate_governments(govs)
+        assert "ANARCHY WARNING: 2 turns" in gtxt
+        assert "+4 Melee CS" in gtxt
+
+    def test_district_advisor_allows_water_and_map_shows_fog_yields(self):
+        from civ_mcp.lua.map import (
+            build_district_advisor_query,
+            build_map_area_query,
+            parse_district_advisor_response,
+            parse_map_response,
+        )
+        from civ_mcp.narrate import narrate_map
+
+        da_lua = build_district_advisor_query(65536, "DISTRICT_ROYAL_NAVY_DOCKYARD")
+        assert "if plot and not plot:IsWater()" not in da_lua
+        assert "GetAdjacencyYield" in da_lua
+        assert "CityOperationResults.PLOTS" in da_lua
+
+        placements = parse_district_advisor_response(
+            ["DPLOT|10,12|0|0|4|0|0|4|Coast|1"]
+        )
+        assert placements[0].adjacency == {"gold": 4, "food": 1}
+
+        map_lua = build_map_area_query(10, 10, 1)
+        assert map_lua.index("plot:IsFreshWater()") < map_lua.index("if visible then")
+        tiles = parse_map_response(
+            [
+                "10,10|TERRAIN_PLAINS|none|none|0|1|0|none|0|none|revealed|1|2,2,0,0,0,0|none|England|none|-1|1|3|Atlantis|BUILDING_STONEHENGE:1|0|0:0:0"
+            ]
+        )
+        assert tiles[0].yields == (2, 2, 0, 0, 0, 0)
+        assert tiles[0].appeal == 3
+        assert tiles[0].continent == "Atlantis"
+        assert tiles[0].wonder == "BUILDING_STONEHENGE"
+        mtxt = narrate_map(tiles)
+        assert "App:+3" in mtxt
+        assert "Cont:Atlantis" in mtxt
+        assert "[Wonder:STONEHENGE]" in mtxt
+
+    def test_batch2_cities_faith_units_governors_gp_cs_religion(self):
+        from civ_mcp.lua.cities import (
+            build_cities_query,
+            build_city_production_query,
+            parse_cities_response,
+            parse_city_production_response,
+        )
+        from civ_mcp.lua.governance import (
+            parse_city_states_response,
+            parse_dedications_response,
+            parse_governors_response,
+        )
+        from civ_mcp.lua.great_people import parse_great_people_response
+        from civ_mcp.lua.religion import (
+            build_religion_beliefs_query,
+            parse_religion_beliefs_response,
+            parse_religion_status_response,
+        )
+        from civ_mcp.lua.units import build_builder_tasks_query, build_units_query
+        from civ_mcp.narrate import (
+            narrate_cities,
+            narrate_city_production,
+            narrate_city_states,
+            narrate_dedications,
+            narrate_governors,
+            narrate_great_people,
+            narrate_religion_founding_status,
+            narrate_religion_status,
+        )
+
+        # Amenities no longer double-counted
+        c_lua = build_cities_query()
+        assert "amNeed + g:GetAmenities()" not in c_lua
+        assert "YIELD_FAITH" in build_city_production_query(65536)
+
+        cities, _ = parse_cities_response(
+            [
+                "65536|London|56,28|3|6.0|5.0|5.0|4.5|1.8|2.0|6.0|2|5|UNIT_SETTLER|4|15|200/200|0/0|||DISTRICT_CAMPUS@55,28:BUILDING|100.0|100.0|20.0|0|2.0|4.0|22||UNIT_WARRIOR|1|1/1|1|0|0:1|Pingala|+FOOD",
+                "CITYTILES|65536|HORSES@55,30|",
+            ]
+        )
+        ctext = narrate_cities(cities)
+        assert "Faith 2.0" in ctext
+        assert "Amenities 2/1 (+1)" in ctext
+        assert "Districts 1/1" in ctext
+        assert "[CAPITAL]" in ctext
+        assert "HORSES@55,30" in ctext
+
+        opts = parse_city_production_response(
+            [
+                "UNIT|UNIT_MISSIONARY|0|-1|-1|FAITH_ONLY|100|0|0|0|Mv:4",
+                "UNIT|UNIT_WARRIOR|40|4|160|0|80|25|1|0|CS:20 Mv:2",
+            ]
+        )
+        ptext = narrate_city_production(opts)
+        assert "UNIT_MISSIONARY [FAITH ONLY] (faith: 100f)" in ptext
+        assert "buy: 160g / 80f" in ptext
+        assert "[25% done]" in ptext
+        assert "[can train Corps]" in ptext
+
+        # Unique improvements & coastal water builder tasks
+        assert "not imp.TraitType" not in build_units_query()
+        assert "IMPROVEMENT_OFFSHORE_OIL_RIG" in build_builder_tasks_query()
+
+        # Governors owned promos + prereqs
+        gov = parse_governors_response(
+            [
+                "STATUS|2|1|1|",
+                "APPOINTED|GOVERNOR_THE_EDUCATOR|Pingala|Educator|65536|London|1|0|0",
+                "GOV_OWNED_PROMO|GOVERNOR_THE_EDUCATOR|GOVERNOR_PROMOTION_EDUCATOR_LIBRARIAN|Librarian|+15% Sci/Cul|0|1||",
+                "GOV_PROMO|GOVERNOR_THE_EDUCATOR|GOVERNOR_PROMOTION_EDUCATOR_CONNOISSEUR|Connoisseur|+1 Cul/pop|1|0|Librarian|",
+            ]
+        )
+        gtext = narrate_governors(gov)
+        assert "Owned promotions: Librarian" in gtext
+        assert "[requires: Librarian]" in gtext
+
+        # Great people points/turn + rivals
+        gps = parse_great_people_response(
+            [
+                "GP|Great Scientist|Hypatia|Classical|60|Unclaimed|12|Library +1 Sci|gold:400,faith:300,recruit:false,reject:30|1|3.5|Unmet #1:18(+4.0/t)"
+            ]
+        )
+        gptext = narrate_great_people(gps)
+        assert "12/60 (+3.5/t)" in gptext
+        assert "Unmet #1:18(+4.0/t)" in gptext
+        assert "Pass cost: 30 GP pts" in gptext
+
+        # City states quest + suzerain bonus
+        cs = parse_city_states_response(
+            [
+                "TOKENS|1|45.0|3.0|100",
+                "CS|10|Geneva|Scientific|2|1|Rome|1|Trigger Eureka for Archery|+15% Science at peace|4|Rome:4|0|0",
+            ]
+        )
+        cstext = narrate_city_states(cs)
+        assert "Influence: 45/100 (+3.0/t)" in cstext
+        assert "Quest: Trigger Eureka for Archery" in cstext
+        assert "Suzerain bonus: +15% Science at peace" in cstext
+
+        # Dedications countdown
+        ded = parse_dedications_response(["STATUS|Normal|0|10|12|24|0|7"])
+        assert "Next era in: 7 turns" in narrate_dedications(ded)
+
+        # Religion beliefs + city-state spread
+        assert "GetReligions()" in build_religion_beliefs_query()
+        rf = parse_religion_beliefs_response(
+            [
+                "STATUS|relCreated=-1|pantheon=1|faith=100",
+                "FOUNDED_REL|Catholicism|Rome|Work Ethic (+Prod); Tithe (+Gold)",
+            ]
+        )
+        assert "Catholicism (Rome): Work Ethic" in narrate_religion_founding_status(rf)
+        rs = parse_religion_status_response(
+            ["RCITY|10|Geneva|Geneva|Catholicism|5|Catholicism:4|12,18|1|Catholicism:120"]
+        )
+        rstext = narrate_religion_status(rs)
+        assert "Geneva [City-State]" in rstext
+        assert "at (12,18)" in rstext
+        assert "[pressure: Catholicism:120]" in rstext

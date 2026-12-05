@@ -12,18 +12,37 @@ from civ_mcp.lua.models import (
 
 
 def build_victory_proximity_query() -> str:
-    """InGame: lightweight check for foreign victory threats. Safe for every turn."""
+    """InGame: lightweight check for foreign victory threats. Safe for every turn.
+
+    Aligns 1:1 with the in-game World Rankings panel: checks all alive major civs
+    (labeling unmet civs anonymously as 'Unmet Player') across Science, Culture,
+    Domination, Religious, and Diplomatic victory paths.
+    """
     return (
         """
 local me = Game.GetLocalPlayer()
 local pDiplo = Players[me]:GetDiplomacy()
+local myStay = Players[me]:GetCulture():GetStaycationers()
 local relCount = {}
 local relOwner = {}
 local totalMajors = 0
+local unmetIdx = 0
+local playerLabel = {}
 for i = 0, 62 do
     local p = Players[i]
-    if p and p:IsMajor() and p:IsAlive() and (i == me or pDiplo:HasMet(i)) then
+    if p and p:IsMajor() and p:IsAlive() then
         totalMajors = totalMajors + 1
+        if i == me or pDiplo:HasMet(i) then
+            playerLabel[i] = Locale.Lookup(PlayerConfigurations[i]:GetCivilizationShortDescription()):gsub("|", "/")
+        else
+            unmetIdx = unmetIdx + 1
+            playerLabel[i] = "Unmet Player #" .. unmetIdx
+        end
+    end
+end
+for i = 0, 62 do
+    local p = Players[i]
+    if p and p:IsMajor() and p:IsAlive() then
         local majRel = p:GetReligion():GetReligionInMajorityOfCities()
         if majRel >= 0 then
             relCount[majRel] = (relCount[majRel] or 0) + 1
@@ -32,26 +51,38 @@ for i = 0, 62 do
                 for j = 0, 62 do
                     if Players[j] and Players[j]:IsAlive() and Players[j]:GetReligion():GetReligionTypeCreated() == majRel then creator = j end
                 end
-                if creator >= 0 and creator ~= me and pDiplo:HasMet(creator) then
+                if creator >= 0 and creator ~= me then
                     local rEntry = GameInfo.Religions[majRel]
-                    local relName = rEntry and Locale.Lookup(rEntry.Name) or "Unknown"
-                    local cfg = PlayerConfigurations[creator]
-                    relOwner[majRel] = Locale.Lookup(cfg:GetCivilizationShortDescription()) .. "|" .. relName
+                    local relName = rEntry and Locale.Lookup(rEntry.Name):gsub("|", "/") or "Unknown"
+                    local cLabel = playerLabel[creator] or "Unmet Player"
+                    relOwner[majRel] = cLabel .. "|" .. relName
                 end
             end
         end
-        if i ~= me and pDiplo:HasMet(i) then
+        if i ~= me then
+            local lbl = playerLabel[i] or "Unmet Player"
             local okDvp, dvp = pcall(function() return p:GetStats():GetDiplomaticVictoryPoints() end)
             if okDvp and dvp and dvp >= 10 then
-                local cfg = PlayerConfigurations[i]
-                print("DIPLO_THREAT|" .. Locale.Lookup(cfg:GetCivilizationShortDescription()) .. "|" .. dvp)
+                print("DIPLO_THREAT|" .. lbl .. "|" .. dvp)
             end
             local okSvp, svp = pcall(function() return p:GetStats():GetScienceVictoryPoints() end)
             if okSvp and svp and svp > 0 then
-                local cfg = PlayerConfigurations[i]
                 local needed = 50
                 pcall(function() needed = p:GetStats():GetScienceVictoryPointsTotalNeeded() end)
-                print("SCI_THREAT|" .. Locale.Lookup(cfg:GetCivilizationShortDescription()) .. "|" .. svp .. "|" .. needed)
+                print("SCI_THREAT|" .. lbl .. "|" .. svp .. "|" .. needed)
+            end
+            local okFt, ft = pcall(function() return p:GetCulture():GetTouristsTo() end)
+            if okFt and ft and ft >= 10 and myStay > 0 and ft * 2 >= myStay then
+                print("CULTURE_THREAT|" .. lbl .. "|" .. ft .. "|" .. myStay)
+            end
+            local origCaps = 0
+            pcall(function()
+                for _, c in p:GetCities():Members() do
+                    if c:IsOriginalCapital() then origCaps = origCaps + 1 end
+                end
+            end)
+            if origCaps >= 2 then
+                print("DOM_THREAT|" .. lbl .. "|" .. origCaps .. "|" .. totalMajors)
             end
         end
     end
@@ -70,189 +101,215 @@ print("{SENTINEL}")
 
 
 def build_victory_progress_query() -> str:
-    """Build a Lua query for victory progress of all players (InGame context).
+    """Build a Lua query matching the in-game World Rankings + HUD Ribbon (InGame context).
 
-    Outputs lines:
-      PLAYER|pid|name|score|sciVP|sciNeeded|diploVP|tourism|milStr|techs|civics|relCities|staycationers|hasReligion
-      CULTURE|civName|ourTourists|theirStaycationers|dominant
-      CAPITAL|civName|holdsOwn
-      RELMAJ|civName|religionName
+    All alive major civilizations appear in World Rankings (unmet civilizations are
+    anonymized as 'Unmet Player #N' with ONLY World Rankings fields; HUD Ribbon
+    yields/military/balances are included only for self + met civilizations).
     """
     return f"""
 local me = Game.GetLocalPlayer()
 local pDiplo = Players[me]:GetDiplomacy()
 local pCul = Players[me]:GetCulture()
 
-local dPop, dMil, dFood, dGold, dLand, dProd = {{}}, {{}}, {{}}, {{}}, {{}}, {{}}
+-- Gathering Storm vs Base space race project chain
+local gsSpaceProjects = {{
+    "PROJECT_LAUNCH_EARTH_SATELLITE",
+    "PROJECT_LAUNCH_MOON_LANDING",
+    "PROJECT_LAUNCH_MARS_BASE",
+    "PROJECT_LAUNCH_EXOPLANET_EXPEDITION",
+    "PROJECT_ORBITAL_LASER",
+    "PROJECT_TERRESTRIAL_LASER",
+}}
+local baseSpaceProjects = {{
+    "PROJECT_LAUNCH_EARTH_SATELLITE",
+    "PROJECT_LAUNCH_MOON_LANDING",
+    "PROJECT_LAUNCH_MARS_HABITAT",
+    "PROJECT_LAUNCH_MARS_HYDROPONICS",
+    "PROJECT_LAUNCH_MARS_REACTOR",
+}}
+local activeSpaceList = {{}}
+if GameInfo.Projects["PROJECT_LAUNCH_MARS_BASE"] then
+    for _, pt in ipairs(gsSpaceProjects) do
+        if GameInfo.Projects[pt] then table.insert(activeSpaceList, pt) end
+    end
+else
+    for _, pt in ipairs(baseSpaceProjects) do
+        if GameInfo.Projects[pt] then table.insert(activeSpaceList, pt) end
+    end
+end
+
+local unmetIdx = 0
 for i = 0, 62 do
     local p = Players[i]
     if p and p:IsMajor() and p:IsAlive() then
-        local met = pDiplo:HasMet(i) or i == me
+        local isLocal = (i == me)
+        local met = isLocal or pDiplo:HasMet(i)
+        local name = ""
         if met then
             local cfg = PlayerConfigurations[i]
-            local name = Locale.Lookup(cfg:GetCivilizationShortDescription())
-            local st = p:GetStats()
-            local sciVP = st:GetScienceVictoryPoints()
-            local sciNeeded = st:GetScienceVictoryPointsTotalNeeded()
-            local diploVP = st:GetDiplomaticVictoryPoints()
-            local tourism = st:GetTourism()
-            local milStr = st:GetMilitaryStrength()
-            local techs = st:GetNumTechsResearched()
-            local civics = st:GetNumCivicsCompleted()
-            local relCities = st:GetNumCitiesFollowingReligion()
-            local stay = p:GetCulture():GetStaycationers()
-            local hasRel = p:GetReligion():GetReligionTypeCreated() >= 0
-            local nCities = 0; for _ in p:GetCities():Members() do nCities = nCities + 1 end
-            local pSci = p:GetTechs():GetScienceYield()
-            local pCulYield = p:GetCulture():GetCultureYield()
-            local pGold2 = p:GetTreasury():GetGoldYield() - p:GetTreasury():GetTotalMaintenance()
-            -- Space race: count spaceports
-            local spaceports = 0
-            for _, city in p:GetCities():Members() do
-                for _, d in city:GetDistricts():Members() do
-                    local dInfo = GameInfo.Districts[d:GetType()]
-                    if dInfo and dInfo.DistrictType == "DISTRICT_SPACEPORT" and d:IsComplete() then
-                        spaceports = spaceports + 1
-                    end
+            name = Locale.Lookup(cfg:GetCivilizationShortDescription()):gsub("|", "/")
+        else
+            unmetIdx = unmetIdx + 1
+            name = "Unmet Player #" .. unmetIdx
+        end
+        local st = p:GetStats()
+        local sciVP = st:GetScienceVictoryPoints() or 0
+        local sciNeeded = st:GetScienceVictoryPointsTotalNeeded() or 50
+        local sciVPPT = 0
+        pcall(function() sciVPPT = st:GetScienceVictoryPointsPerTurn() or 0 end)
+        local diploVP = st:GetDiplomaticVictoryPoints() or 0
+        local tourism = st:GetTourism() or 0
+        local techs = st:GetNumTechsResearched() or 0
+        local relCities = st:GetNumCitiesFollowingReligion() or 0
+        local stay = p:GetCulture():GetStaycationers() or 0
+        local foreignTourists = 0
+        pcall(function() foreignTourists = p:GetCulture():GetTouristsTo() or 0 end)
+        local hasRel = p:GetReligion():GetReligionTypeCreated() >= 0
+
+        -- Count main space race milestones completed (visible on World Rankings Science tab)
+        local spaceDone = 0
+        for _, pt in ipairs(activeSpaceList) do
+            if pt ~= "PROJECT_ORBITAL_LASER" and pt ~= "PROJECT_TERRESTRIAL_LASER" then
+                local pr = GameInfo.Projects[pt]
+                if pr then
+                    local okP, cnt = pcall(function() return st:GetNumProjectsAdvanced(pr.Index) end)
+                    if okP and cnt and cnt > 0 then spaceDone = spaceDone + 1 end
                 end
             end
-            print("PLAYER|" .. i .. "|" .. name .. "|" .. p:GetScore() .. "|" .. sciVP .. "|" .. sciNeeded .. "|" .. diploVP .. "|" .. tourism .. "|" .. milStr .. "|" .. techs .. "|" .. civics .. "|" .. relCities .. "|" .. stay .. "|" .. tostring(hasRel) .. "|" .. nCities .. "|" .. string.format("%.1f", pSci) .. "|" .. string.format("%.1f", pCulYield) .. "|" .. string.format("%.1f", pGold2))
-            print("SPACE|" .. name .. "|" .. spaceports .. "|" .. sciVP .. "/" .. sciNeeded)
-            if i == me then
-                -- Space project chain detail (our player only)
-                local spaceChain = {{}}
-                if GameInfo.Projects["PROJECT_LAUNCH_MARS_HABITAT"] then
-                    spaceChain = {{
-                        {{"PROJECT_LAUNCH_EARTH_SATELLITE", "TECH_ROCKETRY"}},
-                        {{"PROJECT_LAUNCH_MOON_LANDING", "TECH_SATELLITES"}},
-                        {{"PROJECT_LAUNCH_MARS_HABITAT", "TECH_NUCLEAR_FUSION"}},
-                        {{"PROJECT_LAUNCH_MARS_HYDROPONICS", "TECH_NUCLEAR_FUSION"}},
-                        {{"PROJECT_LAUNCH_MARS_REACTOR", "TECH_NUCLEAR_FUSION"}},
-                    }}
-                else
-                    spaceChain = {{
-                        {{"PROJECT_LAUNCH_EARTH_SATELLITE", "TECH_ROCKETRY"}},
-                        {{"PROJECT_LAUNCH_MOON_LANDING", "TECH_SATELLITES"}},
-                        {{"PROJECT_LAUNCH_MARS_COLONY", "TECH_NUCLEAR_FUSION"}},
-                    }}
-                end
-                if GameInfo.Projects["PROJECT_LAUNCH_EXOPLANET_EXPEDITION"] then
-                    table.insert(spaceChain, {{"PROJECT_LAUNCH_EXOPLANET_EXPEDITION", "TECH_OFFWORLD_MISSION"}})
-                end
-                local pTechs = p:GetTechs()
-                local completedCount = 0
-                for _, sp in ipairs(spaceChain) do
-                    local projType, techType = sp[1], sp[2]
-                    local projRow = GameInfo.Projects[projType]
-                    if projRow then
-                        local projName = Locale.Lookup(projRow.Name)
-                        local techRow = GameInfo.Technologies[techType]
-                        local hasTech = techRow and pTechs:HasTech(techRow.Index) or false
-                        local status = "locked"
-                        local progPct, turnsLeft, cost, cityBuild = 0, 0, 0, ""
-                        local building = false
-                        for _, city in p:GetCities():Members() do
-                            local bq = city:GetBuildQueue()
-                            local okH, h = pcall(function() return bq:GetCurrentProductionTypeHash() end)
-                            if okH and h and h == projRow.Hash then
-                                status = "building"
-                                building = true
-                                pcall(function()
-                                    turnsLeft = bq:GetTurnsLeft(projRow.Hash)
-                                    cost = math.floor(bq:GetProductionCost(projRow.Hash))
-                                    local prog = bq:GetProductionProgress(projRow.Hash)
-                                    if cost > 0 then progPct = math.floor(prog * 100 / cost) end
-                                end)
-                                cityBuild = Locale.Lookup(city:GetName())
-                                break
-                            end
-                        end
-                        if not building then
-                            if completedCount < sciVP then
-                                status = "completed"
-                                completedCount = completedCount + 1
-                            elseif hasTech then
-                                -- Check if any city with a spaceport can actually build it
-                                local canBuild = false
-                                pcall(function()
-                                    for _, city in p:GetCities():Members() do
-                                        local bq = city:GetBuildQueue()
-                                        local c = bq:GetProductionCost(projRow.Hash)
-                                        if c and c > 0 then
-                                            cost = math.floor(c)
-                                            canBuild = true
-                                            break
-                                        end
-                                    end
-                                end)
-                                status = canBuild and "ready" or "unlocked"
-                            end
-                        end
-                        print("SPACEPROJ|" .. projType .. "|" .. projName .. "|" .. status .. "|" .. progPct .. "|" .. turnsLeft .. "|" .. cost .. "|" .. techType .. "|" .. tostring(hasTech) .. "|" .. cityBuild)
-                    end
-                end
-            end
-            if i ~= me then
-                local ourTourists = pCul:GetTouristsFrom(i)
-                local theirStay = p:GetCulture():GetStaycationers()
-                local dominant = pCul:IsDominantOver(i)
-                print("CULTURE|" .. name .. "|" .. ourTourists .. "|" .. theirStay .. "|" .. tostring(dominant))
-            end
-            local cap = p:GetCities():GetCapitalCity()
-            local holdsOwn = cap and cap:IsOriginalCapital() or false
-            print("CAPITAL|" .. name .. "|" .. tostring(holdsOwn))
-            local majRel = p:GetReligion():GetReligionInMajorityOfCities()
-            local relName = "none"
-            if majRel >= 0 then
-                local r = GameInfo.Religions[majRel]
-                if r then relName = r.ReligionType end
-            end
-            print("RELMAJ|" .. name .. "|" .. relName)
-            local createdRel = p:GetReligion():GetReligionTypeCreated()
-            if createdRel >= 0 then
-                local rEntry = GameInfo.Religions[createdRel]
-                local fName = rEntry and Locale.Lookup(rEntry.Name) or "Unknown"
-                print("RELFOUNDED|" .. name .. "|" .. fName)
-            end
-            -- Demographics: collect ONLY for self + met civilizations (never leak unmet AI stats)
-            local totalPop = 0
-            local totalFood, totalProd = 0, 0
-            local ownedPlots = 0
+        end
+
+        -- Original capitals held (visible on World Rankings Domination tab)
+        local origCapsHeld = 0
+        local holdsOwn = false
+        pcall(function()
             for _, c in p:GetCities():Members() do
-                totalPop = totalPop + c:GetPopulation()
-                totalFood = totalFood + c:GetYield(0)
-                totalProd = totalProd + c:GetYield(1)
-                local ok, pp = pcall(function() return Map.GetCityPlots():GetPurchasedPlots(c) end)
-                if ok and pp then ownedPlots = ownedPlots + #pp end
+                if c:IsOriginalCapital() then
+                    origCapsHeld = origCapsHeld + 1
+                    if c:GetOriginalOwner() == i then holdsOwn = true end
+                end
             end
-            local milVal = p:GetStats():GetMilitaryStrength()
-            local netGold = p:GetTreasury():GetGoldYield() - p:GetTreasury():GetTotalMaintenance()
-            table.insert(dPop, {{v=totalPop, mine=(i==me)}})
-            table.insert(dMil, {{v=milVal, mine=(i==me)}})
-            table.insert(dFood, {{v=totalFood, mine=(i==me)}})
-            table.insert(dGold, {{v=netGold, mine=(i==me)}})
-            table.insert(dLand, {{v=ownedPlots, mine=(i==me)}})
-            table.insert(dProd, {{v=totalProd, mine=(i==me)}})
+        end)
+
+        -- HUD Ribbon fields: ONLY visible for self + met civilizations
+        local milStr = 0
+        local civics = 0
+        local nCities = 0
+        local pSci, pCulYield, pGoldNet, pGoldBal, pFaithBal, pFavor = 0, 0, 0, 0, 0, 0
+        local spaceports = 0
+        if met then
+            milStr = st:GetMilitaryStrength() or 0
+            pSci = p:GetTechs():GetScienceYield() or 0
+            pCulYield = p:GetCulture():GetCultureYield() or 0
+            pGoldBal = p:GetTreasury():GetGoldBalance() or 0
+            pFaithBal = p:GetReligion():GetFaithBalance() or 0
+            pcall(function() pFavor = p:GetFavor() or 0 end)
+            if isLocal then
+                civics = st:GetNumCivicsCompleted() or 0
+                pGoldNet = p:GetTreasury():GetGoldYield() - p:GetTreasury():GetTotalMaintenance()
+                for _, city in p:GetCities():Members() do
+                    nCities = nCities + 1
+                    for _, d in city:GetDistricts():Members() do
+                        local dInfo = GameInfo.Districts[d:GetType()]
+                        if dInfo and dInfo.DistrictType == "DISTRICT_SPACEPORT" and d:IsComplete() then
+                            spaceports = spaceports + 1
+                        end
+                    end
+                end
+            else
+                -- Only count cities revealed on map (never leak fogged total city count)
+                local pVis = PlayersVisibility[me]
+                for _, city in p:GetCities():Members() do
+                    if pVis and pVis:IsRevealed(city:GetX(), city:GetY()) then
+                        nCities = nCities + 1
+                    end
+                end
+                -- Net GPT is visible on trade screen while at peace
+                if not pDiplo:IsAtWarWith(i) then
+                    pGoldNet = p:GetTreasury():GetGoldYield() - p:GetTreasury():GetTotalMaintenance()
+                end
+            end
+        end
+
+        print("PLAYER|" .. i .. "|" .. name .. "|" .. p:GetScore() .. "|" .. sciVP .. "|" .. sciNeeded .. "|" .. diploVP .. "|" .. tourism .. "|" .. milStr .. "|" .. techs .. "|" .. civics .. "|" .. relCities .. "|" .. stay .. "|" .. tostring(hasRel) .. "|" .. nCities .. "|" .. string.format("%.1f", pSci) .. "|" .. string.format("%.1f", pCulYield) .. "|" .. string.format("%.1f", pGoldNet) .. "|" .. (met and "1" or "0") .. "|" .. (isLocal and "1" or "0") .. "|" .. foreignTourists .. "|" .. sciVPPT .. "|" .. origCapsHeld .. "|" .. string.format("%.0f", pGoldBal) .. "|" .. string.format("%.0f", pFaithBal) .. "|" .. pFavor .. "|" .. spaceDone)
+        if isLocal then
+            print("SPACE|" .. name .. "|" .. spaceports .. "|" .. sciVP .. "/" .. sciNeeded)
+            local pTechs = p:GetTechs()
+            for _, projType in ipairs(activeSpaceList) do
+                local projRow = GameInfo.Projects[projType]
+                if projRow then
+                    local projName = Locale.Lookup(projRow.Name):gsub("|", "/")
+                    local techType = projRow.PrereqTech or ""
+                    local techRow = techType ~= "" and GameInfo.Technologies[techType] or nil
+                    local hasTech = (techRow == nil) or pTechs:HasTech(techRow.Index)
+                    local advCount = 0
+                    pcall(function() advCount = st:GetNumProjectsAdvanced(projRow.Index) or 0 end)
+                    local isRepeatable = (projType == "PROJECT_ORBITAL_LASER" or projType == "PROJECT_TERRESTRIAL_LASER")
+                    local status = "locked"
+                    local progPct, turnsLeft, cost, cityBuild = 0, 0, 0, ""
+                    local building = false
+                    for _, city in p:GetCities():Members() do
+                        local bq = city:GetBuildQueue()
+                        local okH, h = pcall(function() return bq:GetCurrentProductionTypeHash() end)
+                        if okH and h and h == projRow.Hash then
+                            status = "building"
+                            building = true
+                            pcall(function()
+                                turnsLeft = bq:GetTurnsLeft(projRow.Hash)
+                                cost = math.floor(bq:GetProductionCost(projRow.Hash))
+                                local prog = bq:GetProductionProgress(projRow.Hash)
+                                if cost > 0 then progPct = math.floor(prog * 100 / cost) end
+                            end)
+                            cityBuild = Locale.Lookup(city:GetName()):gsub("|", "/")
+                            break
+                        end
+                    end
+                    if not building then
+                        if advCount > 0 and not isRepeatable then
+                            status = "completed"
+                        elseif hasTech then
+                            local canBuild = false
+                            pcall(function()
+                                for _, city in p:GetCities():Members() do
+                                    local bq = city:GetBuildQueue()
+                                    if bq:CanProduce(projRow.Hash, true) then
+                                        cost = math.floor(bq:GetProductionCost(projRow.Hash) or 0)
+                                        canBuild = true
+                                        break
+                                    end
+                                end
+                            end)
+                            status = canBuild and "ready" or "unlocked"
+                            if advCount > 0 and isRepeatable then
+                                projName = projName .. " (launched x" .. advCount .. ")"
+                            end
+                        end
+                    end
+                    print("SPACEPROJ|" .. projType .. "|" .. projName .. "|" .. status .. "|" .. progPct .. "|" .. turnsLeft .. "|" .. cost .. "|" .. techType .. "|" .. tostring(hasTech) .. "|" .. cityBuild)
+                end
+            end
+        end
+        if not isLocal then
+            local ourTourists = met and pCul:GetTouristsFrom(i) or 0
+            local dominant = pCul:IsDominantOver(i)
+            print("CULTURE|" .. name .. "|" .. ourTourists .. "|" .. stay .. "|" .. tostring(dominant))
+        end
+        print("CAPITAL|" .. name .. "|" .. tostring(holdsOwn))
+        local majRel = p:GetReligion():GetReligionInMajorityOfCities()
+        local relName = "none"
+        if majRel >= 0 then
+            local r = GameInfo.Religions[majRel]
+            if r then relName = r.ReligionType end
+        end
+        print("RELMAJ|" .. name .. "|" .. relName)
+        local createdRel = p:GetReligion():GetReligionTypeCreated()
+        if createdRel >= 0 then
+            local rEntry = GameInfo.Religions[createdRel]
+            local fName = rEntry and Locale.Lookup(rEntry.Name):gsub("|", "/") or "Unknown"
+            print("RELFOUNDED|" .. name .. "|" .. fName)
         end
     end
 end
-local function emitDemo(label, arr)
-    table.sort(arr, function(a, b) return a.v > b.v end)
-    local best, worst, total = arr[1].v, arr[#arr].v, 0
-    local myRank, myVal = 0, 0
-    for idx, e in ipairs(arr) do
-        total = total + e.v
-        if e.mine then myRank = idx; myVal = e.v end
-    end
-    local avg = total / #arr
-    print("DEMO|" .. label .. "|" .. myRank .. "|" .. string.format("%.1f", myVal) .. "|" .. string.format("%.1f", best) .. "|" .. string.format("%.1f", avg) .. "|" .. string.format("%.1f", worst))
-end
-emitDemo("Population", dPop)
-emitDemo("Soldiers", dMil)
-emitDemo("CropYield", dFood)
-emitDemo("GNP", dGold)
-emitDemo("Land", dLand)
-emitDemo("Goods", dProd)
 local nMajors = 0
 local nRels = 0
 for i = 0, 62 do
@@ -305,6 +362,15 @@ def parse_victory_progress_response(lines: list[str]) -> VictoryProgress:
                     science_yield=float(p[15]) if len(p) > 15 else 0.0,
                     culture_yield=float(p[16]) if len(p) > 16 else 0.0,
                     gold_yield=float(p[17]) if len(p) > 17 else 0.0,
+                    is_met=(p[18] == "1") if len(p) > 18 else (not p[2].startswith("Unmet")),
+                    is_local=(p[19] == "1") if len(p) > 19 else False,
+                    foreign_tourists=_int(p[20]) if len(p) > 20 else 0,
+                    science_vp_per_turn=_int(p[21]) if len(p) > 21 else 0,
+                    original_capitals_held=_int(p[22]) if len(p) > 22 else 1,
+                    gold_balance=float(p[23]) if len(p) > 23 else 0.0,
+                    faith_balance=float(p[24]) if len(p) > 24 else 0.0,
+                    diplomatic_favor=_int(p[25]) if len(p) > 25 else 0,
+                    space_projects_done=_int(p[26]) if len(p) > 26 else 0,
                 )
             )
         elif line.startswith("SPACE|"):

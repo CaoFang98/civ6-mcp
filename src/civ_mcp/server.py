@@ -960,13 +960,30 @@ async def get_pending_trades(ctx: Context) -> str:
 async def get_policies(ctx: Context) -> str:
     """Get current government, policy slots, and available policies.
 
-    Shows current government type, each policy slot with its type and current
-    policy (if any), and all unlocked policies grouped by compatible slot type.
+    Shows current government type and bonuses, whether policy changes are free
+    or cost gold, each policy slot with its type, current policy and effect,
+    and all unlocked policies grouped by compatible slot type.
     Wildcard slots accept any policy type.
     """
     gs = _get_game(ctx)
     return await _logged(
         ctx, "get_policies", {}, lambda: _narrate(gs.get_policies, nr.narrate_policies)
+    )
+
+
+@mcp.tool(annotations={"readOnlyHint": True})
+async def get_governments(ctx: Context) -> str:
+    """List all unlocked governments with slots, inherent/legacy bonuses, and anarchy warnings.
+
+    Use before calling change_government to compare available governments and check
+    whether switching back to a previously used government would trigger anarchy.
+    """
+    gs = _get_game(ctx)
+    return await _logged(
+        ctx,
+        "get_governments",
+        {},
+        lambda: _narrate(gs.get_governments, nr.narrate_governments),
     )
 
 

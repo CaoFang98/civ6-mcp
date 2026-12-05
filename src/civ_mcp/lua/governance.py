@@ -18,6 +18,7 @@ from civ_mcp.lua.models import (
     DedicationChoice,
     DedicationStatus,
     EnvoyStatus,
+    GovernmentOption,
     GovernmentStatus,
     GovernorInfo,
     GovernorPromotion,
@@ -30,53 +31,72 @@ from civ_mcp.lua.models import (
 
 
 def build_policies_query() -> str:
-    """Read current government, policy slots, and available policies (InGame context)."""
+    """Read current government, policy slots, swap cost, and ALL unlocked policies (InGame context)."""
     return """
 local me = Game.GetLocalPlayer()
 local pCulture = Players[me]:GetCulture()
+local function cleanStr(s)
+    if not s then return "" end
+    return tostring(s):gsub("|", "/"):gsub("[\\r\\n]+", " ")
+end
 local govIdx = pCulture:GetCurrentGovernment()
 local govName = "None"
 local govType = "NONE"
+local inhBonus = ""
+local accBonus = ""
 if govIdx and govIdx >= 0 then
     local govEntry = GameInfo.Governments[govIdx]
     if govEntry then
-        govName = Locale.Lookup(govEntry.Name)
+        govName = cleanStr(Locale.Lookup(govEntry.Name))
         govType = govEntry.GovernmentType
+        if govEntry.InherentBonusDesc then inhBonus = cleanStr(Locale.Lookup(govEntry.InherentBonusDesc)) end
+        if govEntry.AccumulatedBonusShortDesc then
+            accBonus = cleanStr(Locale.Lookup(govEntry.AccumulatedBonusShortDesc))
+        elseif govEntry.AccumulatedBonusDesc then
+            accBonus = cleanStr(Locale.Lookup(govEntry.AccumulatedBonusDesc))
+        end
     end
 end
 local numSlots = pCulture:GetNumPolicySlots()
-print("GOV|" .. govType .. "|" .. govName:gsub("|","/") .. "|" .. numSlots)
+local unlockCost = 0
+local policyChanged = false
+local govChanged = false
+local canChangeGov = false
+local policyChangeFree = false
+pcall(function() unlockCost = pCulture:GetCostToUnlockPolicies() or 0 end)
+pcall(function() policyChanged = pCulture:PolicyChangeMade() == true end)
+pcall(function() govChanged = pCulture:GovernmentChangeMade() == true end)
+pcall(function() canChangeGov = pCulture:CanChangeGovernmentAtAll() == true end)
+pcall(function()
+    policyChangeFree = (not policyChanged) and ((pCulture:CivicCompletedThisTurn() == true) or (pCulture:GetNumPolicySlotsOpen() > 0) or (unlockCost == 0))
+end)
+print("GOV|" .. govType .. "|" .. govName .. "|" .. numSlots .. "|" .. inhBonus .. "|" .. accBonus .. "|" .. (policyChangeFree and "1" or "0") .. "|" .. unlockCost .. "|" .. (policyChanged and "1" or "0") .. "|" .. (govChanged and "1" or "0") .. "|" .. (canChangeGov and "1" or "0"))
 local slotNames = {[0]="SLOT_ECONOMIC", [1]="SLOT_MILITARY", [2]="SLOT_DIPLOMATIC", [3]="SLOT_WILDCARD", [4]="SLOT_WILDCARD"}
+local slottedIdx = {}
 for s = 0, numSlots - 1 do
     local slotType = slotNames[pCulture:GetSlotType(s)] or ("SLOT_" .. pCulture:GetSlotType(s))
     local policyIdx = pCulture:GetSlotPolicy(s)
     local policyType = "NONE"
     local policyName = "Empty"
+    local policyDesc = ""
     if policyIdx >= 0 then
+        slottedIdx[policyIdx] = true
         local pe = GameInfo.Policies[policyIdx]
         if pe then
             policyType = pe.PolicyType
-            policyName = Locale.Lookup(pe.Name)
+            policyName = cleanStr(Locale.Lookup(pe.Name))
+            policyDesc = cleanStr(Locale.Lookup(pe.Description))
         end
     end
-    print("SLOT|" .. s .. "|" .. slotType .. "|" .. policyType .. "|" .. policyName:gsub("|","/"))
+    print("SLOT|" .. s .. "|" .. slotType .. "|" .. policyType .. "|" .. policyName .. "|" .. policyDesc)
 end
 for policy in GameInfo.Policies() do
     if pCulture:IsPolicyUnlocked(policy.Index) then
-        local canSlot = false
-        for s = 0, numSlots - 1 do
-            if pCulture:CanSlotPolicy(policy.Index, s) then
-                canSlot = true
-                break
-            end
-        end
-        if canSlot then
-            local slotType = "SLOT_WILDCARD"
-            if policy.GovernmentSlotType then slotType = policy.GovernmentSlotType end
-            local name = Locale.Lookup(policy.Name)
-            local desc = Locale.Lookup(policy.Description):gsub("|", "/"):gsub("\\n", " ")
-            print("AVAIL|" .. policy.PolicyType .. "|" .. name:gsub("|","/") .. "|" .. desc .. "|" .. slotType)
-        end
+        local isSlotted = slottedIdx[policy.Index] == true
+        local slotType = policy.GovernmentSlotType or "SLOT_WILDCARD"
+        local name = cleanStr(Locale.Lookup(policy.Name))
+        local desc = cleanStr(Locale.Lookup(policy.Description))
+        print("AVAIL|" .. policy.PolicyType .. "|" .. name .. "|" .. desc .. "|" .. slotType .. "|" .. (isSlotted and "1" or "0"))
     end
 end
 print("{SENTINEL}")
@@ -196,16 +216,39 @@ for row in GameInfo.Governors() do
             established = g:IsEstablished() and "1" or "0"
             if not g:IsEstablished() then turnsLeft = g:GetTurnsToEstablish() end
         end
+        local promoPrereqs = {}
+        pcall(function()
+            for pr in GameInfo.GovernorPromotionPrereqs() do
+                if not promoPrereqs[pr.GovernorPromotionType] then promoPrereqs[pr.GovernorPromotionType] = {} end
+                local pRow = GameInfo.GovernorPromotions[pr.PrereqGovernorPromotion]
+                table.insert(promoPrereqs[pr.GovernorPromotionType], pRow and Locale.Lookup(pRow.Name):gsub("|", "/"):gsub(",", " ") or pr.PrereqGovernorPromotion)
+            end
+        end)
+        local promoEraLock = {}
+        pcall(function()
+            if GameInfo.GovernorPromotionConditions then
+                for pc in GameInfo.GovernorPromotionConditions() do
+                    if pc.EarliestGameEraType then
+                        promoEraLock[pc.GovernorPromotionType] = pc.EarliestGameEraType
+                    end
+                end
+            end
+        end)
         print("APPOINTED|" .. row.GovernorType .. "|" .. gName:gsub("|","/") .. "|" .. gTitle:gsub("|","/") .. "|" .. cityID .. "|" .. cityName:gsub("|","/") .. "|" .. established .. "|" .. turnsLeft .. "|" .. (isSS and "1" or "0"))
         for promo in GameInfo.GovernorPromotionSets() do
             if promo.GovernorType == row.GovernorType then
                 local promoRow = GameInfo.GovernorPromotions[promo.GovernorPromotion]
-                if promoRow and not g:HasPromotion(promoRow.Index) then
-                    local pName = Locale.Lookup(promoRow.Name)
-                    local pDesc = Locale.Lookup(promoRow.Description):gsub("|", "/"):gsub("\\n", " ")
+                if promoRow then
+                    local hasPromo = false
+                    pcall(function() hasPromo = g:HasPromotion(promoRow.Hash) or g:HasPromotion(promoRow.Index) end)
+                    local pName = Locale.Lookup(promoRow.Name):gsub("|", "/")
+                    local pDesc = Locale.Lookup(promoRow.Description):gsub("|", "/"):gsub("[\\r\\n]+", " ")
                     local lvl = promoRow.Level or 0
                     local col = promoRow.Column or 0
-                    print("GOV_PROMO|" .. row.GovernorType .. "|" .. promoRow.GovernorPromotionType .. "|" .. pName:gsub("|","/") .. "|" .. pDesc .. "|" .. lvl .. "|" .. col)
+                    local preStr = promoPrereqs[promoRow.GovernorPromotionType] and table.concat(promoPrereqs[promoRow.GovernorPromotionType], ",") or ""
+                    local eraReq = promoEraLock[promoRow.GovernorPromotionType] or ""
+                    local tag = hasPromo and "GOV_OWNED_PROMO|" or "GOV_PROMO|"
+                    print(tag .. row.GovernorType .. "|" .. promoRow.GovernorPromotionType .. "|" .. pName .. "|" .. pDesc .. "|" .. lvl .. "|" .. col .. "|" .. preStr .. "|" .. eraReq)
                 end
             end
         end
@@ -431,12 +474,23 @@ print("{SENTINEL}")
 
 
 def build_city_states_query() -> str:
-    """List known city-states with envoy info (InGame context)."""
+    """List known city-states with envoy counts, quests, suzerain bonus, and levy cost (InGame context)."""
     return """
 local me = Game.GetLocalPlayer()
 local pInfluence = Players[me]:GetInfluence()
 local pDiplo = Players[me]:GetDiplomacy()
-print("TOKENS|" .. pInfluence:GetTokensToGive())
+local qMgr = Game.GetQuestsManager()
+local function cleanStr(s)
+    if not s then return "" end
+    return tostring(s):gsub("|", "/"):gsub("[\\r\\n]+", " ")
+end
+local infPts, infPT, infThresh = 0, 0, 0
+pcall(function()
+    infPts = pInfluence:GetPointsEarned() or 0
+    infPT = pInfluence:GetPointsPerTurn() or 0
+    infThresh = pInfluence:GetPointsThreshold() or 0
+end)
+print("TOKENS|" .. pInfluence:GetTokensToGive() .. "|" .. string.format("%.1f", infPts) .. "|" .. string.format("%.1f", infPT) .. "|" .. math.floor(infThresh))
 local csTypeMap = {}
 csTypeMap["LEADER_MINOR_CIV_SCIENTIFIC"] = "Scientific"
 csTypeMap["LEADER_MINOR_CIV_CULTURAL"] = "Cultural"
@@ -447,27 +501,71 @@ csTypeMap["LEADER_MINOR_CIV_INDUSTRIAL"] = "Industrial"
 for i = 0, 62 do
     if Players[i] and Players[i]:IsAlive() and Players[i]:IsMajor() == false and Players[i]:IsBarbarian() == false and pDiplo:HasMet(i) then
         local cfg = PlayerConfigurations[i]
-        local name = Locale.Lookup(cfg:GetPlayerName())
+        local name = cleanStr(Locale.Lookup(cfg:GetPlayerName()))
         local leaderType = cfg:GetLeaderTypeName() or ""
         local csType = "Unknown"
         local leader = GameInfo.Leaders[leaderType]
         if leader and leader.InheritFrom then
             csType = csTypeMap[leader.InheritFrom] or leader.InheritFrom
         end
+        local suzBonus = ""
+        pcall(function()
+            for lt in GameInfo.LeaderTraits() do
+                if lt.LeaderType == leaderType and lt.TraitType and not lt.TraitType:find("MINOR_CIV_DEFAULT") then
+                    local tr = GameInfo.Traits[lt.TraitType]
+                    if tr and tr.Description then
+                        suzBonus = cleanStr(Locale.Lookup(tr.Description))
+                        break
+                    end
+                end
+            end
+        end)
         local csInfluence = Players[i]:GetInfluence()
         local envoys = csInfluence:GetTokensReceived(me)
         local suzID = csInfluence:GetSuzerain() or -1
         local suzName = "None"
+        local suzEnvoys = 0
         if suzID >= 0 and suzID ~= 63 then
+            suzEnvoys = csInfluence:GetTokensReceived(suzID) or 0
             if suzID == me or pDiplo:HasMet(suzID) then
                 local sCfg = PlayerConfigurations[suzID]
-                if sCfg then suzName = Locale.Lookup(sCfg:GetCivilizationShortDescription()) end
+                if sCfg then suzName = cleanStr(Locale.Lookup(sCfg:GetCivilizationShortDescription())) end
             else
                 suzName = "Unmet Civilization"
             end
         end
+        local rivalEnvoys = {}
+        for j = 0, 62 do
+            if j ~= me and Players[j] and Players[j]:IsAlive() and Players[j]:IsMajor() and pDiplo:HasMet(j) then
+                local rTok = csInfluence:GetTokensReceived(j) or 0
+                if rTok > 0 then
+                    local rCfg = PlayerConfigurations[j]
+                    local rName = rCfg and cleanStr(Locale.Lookup(rCfg:GetCivilizationShortDescription())) or ("P" .. j)
+                    table.insert(rivalEnvoys, rName .. ":" .. rTok)
+                end
+            end
+        end
+        local questStr = ""
+        if qMgr then
+            pcall(function()
+                for q in GameInfo.Quests() do
+                    if qMgr:HasActiveQuestFromPlayer(me, i, q.Index) then
+                        local qName = qMgr:GetActiveQuestName(me, i, q.Index) or q.QuestType
+                        questStr = cleanStr(Locale.Lookup(qName))
+                        break
+                    end
+                end
+            end)
+        end
+        local levyCost = 0
+        pcall(function()
+            if suzID == me and pInfluence.GetLevyMilitaryCost then
+                levyCost = math.floor(pInfluence:GetLevyMilitaryCost(i) or 0)
+            end
+        end)
+        local atWar = pDiplo:IsAtWarWith(i) and "1" or "0"
         local canSend = pInfluence:CanGiveTokensToPlayer(i) and "1" or "0"
-        print("CS|" .. i .. "|" .. name:gsub("|","/") .. "|" .. csType .. "|" .. envoys .. "|" .. suzID .. "|" .. suzName:gsub("|","/") .. "|" .. canSend)
+        print("CS|" .. i .. "|" .. name .. "|" .. csType .. "|" .. envoys .. "|" .. suzID .. "|" .. suzName .. "|" .. canSend .. "|" .. questStr .. "|" .. suzBonus .. "|" .. suzEnvoys .. "|" .. table.concat(rivalEnvoys, ",") .. "|" .. levyCost .. "|" .. atWar)
     end
 end
 print("{SENTINEL}")
@@ -586,7 +684,12 @@ local darkT = pEras:GetPlayerDarkAgeThreshold(me) or 0
 local goldT = pEras:GetPlayerGoldenAgeThreshold(me) or 0
 local allowed = pEras:GetPlayerNumAllowedCommemorations(me)
 local score = pEras:GetPlayerCurrentScore(me)
-print("STATUS|" .. age .. "|" .. era .. "|" .. score .. "|" .. darkT .. "|" .. goldT .. "|" .. allowed)
+local nextCountdown = -1
+pcall(function()
+    local cd = pEras:GetNextEraCountdown()
+    if cd and cd >= 0 then nextCountdown = cd + 1 end
+end)
+print("STATUS|" .. age .. "|" .. era .. "|" .. score .. "|" .. darkT .. "|" .. goldT .. "|" .. allowed .. "|" .. nextCountdown)
 -- Active commemorations
 local active = pEras:GetPlayerActiveCommemorations(me)
 if active then
@@ -601,9 +704,10 @@ if choices then
     for _, idx in ipairs(choices) do
         local row = GameInfo.CommemorationTypes[idx]
         if row then
-            local norm = row.NormalAgeBonusDescription and Locale.Lookup(row.NormalAgeBonusDescription) or ""
-            local gold = row.GoldenAgeBonusDescription and Locale.Lookup(row.GoldenAgeBonusDescription) or ""
-            local dark = row.DarkAgeBonusDescription and Locale.Lookup(row.DarkAgeBonusDescription) or ""
+            local norm = row.NormalAgeBonusDescription and Locale.Lookup(row.NormalAgeBonusDescription):gsub("|", "/"):gsub("[\\r\\n]+", " ") or ""
+            local gold = row.GoldenAgeBonusDescription and Locale.Lookup(row.GoldenAgeBonusDescription):gsub("|", "/"):gsub("[\\r\\n]+", " ") or ""
+            local dark = row.DarkAgeBonusDescription and Locale.Lookup(row.DarkAgeBonusDescription):gsub("|", "/"):gsub("[\\r\\n]+", " ") or ""
+            if dark == "" then dark = norm end
             print("CHOICE|" .. idx .. "|" .. row.CommemorationType .. "|" .. norm .. "|" .. gold .. "|" .. dark)
         end
     end
@@ -630,13 +734,18 @@ print("{SENTINEL}")
 
 
 def build_available_governments_query() -> str:
-    """List unlocked governments with slot info (InGame context)."""
+    """List unlocked governments with slots, inherent/legacy bonuses, tier, and anarchy turns (InGame context)."""
     return """
 local me = Game.GetLocalPlayer()
 local pCulture = Players[me]:GetCulture()
 local curGov = pCulture:GetCurrentGovernment()
+local function cleanStr(s)
+    if not s then return "" end
+    return tostring(s):gsub("|", "/"):gsub("[\\r\\n]+", " ")
+end
 for row in GameInfo.Governments() do
-    local unlocked = pCulture:IsGovernmentUnlocked(row.Index)
+    local unlocked = false
+    pcall(function() unlocked = pCulture:IsGovernmentUnlocked(row.Hash) or pCulture:IsGovernmentUnlocked(row.Index) end)
     if unlocked then
         local isCurrent = (row.Index == curGov)
         local slots = {}
@@ -648,18 +757,51 @@ for row in GameInfo.Governments() do
             end
         end
         local slotStr = table.concat(slots, ",")
-        local name = Locale.Lookup(row.Name)
-        local bonus = ""
-        if row.BonusType then
-            local bRow = GameInfo.GovernmentBonuses and GameInfo.GovernmentBonuses[row.BonusType]
-            if bRow then bonus = Locale.Lookup(bRow.Description or "") end
+        local name = cleanStr(Locale.Lookup(row.Name))
+        local inhBonus = row.InherentBonusDesc and cleanStr(Locale.Lookup(row.InherentBonusDesc)) or ""
+        local accBonus = ""
+        if row.AccumulatedBonusShortDesc then
+            accBonus = cleanStr(Locale.Lookup(row.AccumulatedBonusShortDesc))
+        elseif row.AccumulatedBonusDesc then
+            accBonus = cleanStr(Locale.Lookup(row.AccumulatedBonusDesc))
         end
+        local anarchy = 0
+        if not isCurrent then
+            pcall(function() anarchy = pCulture:GetAnarchyTurns(row.Index) or 0 end)
+        end
+        local tier = row.Tier or ""
         local tag = isCurrent and "CURRENT" or "AVAILABLE"
-        print("GOV|" .. row.GovernmentType .. "|" .. row.Index .. "|" .. tag .. "|" .. name .. "|" .. slotStr .. "|" .. bonus)
+        print("GOV|" .. row.GovernmentType .. "|" .. row.Index .. "|" .. tag .. "|" .. name .. "|" .. slotStr .. "|" .. inhBonus .. "|" .. accBonus .. "|" .. tier .. "|" .. anarchy)
     end
 end
 print("{SENTINEL}")
 """.replace("{SENTINEL}", SENTINEL)
+
+
+def parse_available_governments_response(lines: list[str]) -> list[GovernmentOption]:
+    """Parse GOV| lines from build_available_governments_query."""
+    govs: list[GovernmentOption] = []
+    for line in lines:
+        if not line.startswith("GOV|"):
+            continue
+        parts = line.split("|")
+        if len(parts) < 6:
+            continue
+        slots = [s for s in parts[5].split(",") if s]
+        govs.append(
+            GovernmentOption(
+                government_type=parts[1],
+                index=int(parts[2]),
+                is_current=parts[3] == "CURRENT",
+                name=parts[4],
+                slots=slots,
+                inherent_bonus=parts[6] if len(parts) > 6 else "",
+                accumulated_bonus=parts[7] if len(parts) > 7 else "",
+                tier=parts[8] if len(parts) > 8 else "",
+                anarchy_turns=int(parts[9]) if len(parts) > 9 and parts[9] else 0,
+            )
+        )
+    return govs
 
 
 def build_change_government(gov_type: str) -> str:
@@ -682,6 +824,13 @@ def parse_policies_response(lines: list[str]) -> GovernmentStatus:
     """Parse GOV|, SLOT|, AVAIL| lines from build_policies_query."""
     gov_name = "None"
     gov_type = "NONE"
+    inherent_bonus = ""
+    accumulated_bonus = ""
+    policy_change_free = False
+    unlock_policies_cost = 0
+    policy_change_made = False
+    government_change_made = False
+    can_change_government = False
     slots: list[PolicySlot] = []
     available: list[PolicyInfo] = []
 
@@ -691,6 +840,20 @@ def parse_policies_response(lines: list[str]) -> GovernmentStatus:
             if len(parts) >= 4:
                 gov_type = parts[1]
                 gov_name = parts[2]
+                if len(parts) > 4:
+                    inherent_bonus = parts[4]
+                if len(parts) > 5:
+                    accumulated_bonus = parts[5]
+                if len(parts) > 6:
+                    policy_change_free = parts[6] == "1"
+                if len(parts) > 7 and parts[7]:
+                    unlock_policies_cost = int(parts[7])
+                if len(parts) > 8:
+                    policy_change_made = parts[8] == "1"
+                if len(parts) > 9:
+                    government_change_made = parts[9] == "1"
+                if len(parts) > 10:
+                    can_change_government = parts[10] == "1"
         elif line.startswith("SLOT|"):
             parts = line.split("|")
             if len(parts) >= 5:
@@ -702,6 +865,7 @@ def parse_policies_response(lines: list[str]) -> GovernmentStatus:
                         slot_type=parts[2],
                         current_policy=policy_type,
                         current_policy_name=policy_name,
+                        description=parts[5] if len(parts) > 5 else "",
                     )
                 )
         elif line.startswith("AVAIL|"):
@@ -713,6 +877,7 @@ def parse_policies_response(lines: list[str]) -> GovernmentStatus:
                         name=parts[2],
                         description=parts[3],
                         slot_type=parts[4],
+                        is_slotted=(parts[5] == "1") if len(parts) > 5 else False,
                     )
                 )
 
@@ -721,6 +886,13 @@ def parse_policies_response(lines: list[str]) -> GovernmentStatus:
         government_type=gov_type,
         slots=slots,
         available_policies=available,
+        inherent_bonus=inherent_bonus,
+        accumulated_bonus=accumulated_bonus,
+        policy_change_free=policy_change_free,
+        unlock_policies_cost=unlock_policies_cost,
+        policy_change_made=policy_change_made,
+        government_change_made=government_change_made,
+        can_change_government=can_change_government,
     )
 
 
@@ -734,6 +906,7 @@ def parse_governors_response(lines: list[str]) -> GovernorStatus:
     available: list[GovernorInfo] = []
     # Collect promotions keyed by governor_type, then attach after
     promos_by_gov: dict[str, list[GovernorPromotion]] = {}
+    owned_promos_by_gov: dict[str, list[GovernorPromotion]] = {}
 
     for line in lines:
         if line.startswith("STATUS|"):
@@ -759,19 +932,24 @@ def parse_governors_response(lines: list[str]) -> GovernorStatus:
                         is_secret_society=len(parts) >= 9 and parts[8] == "1",
                     )
                 )
-        elif line.startswith("GOV_PROMO|"):
+        elif line.startswith(("GOV_PROMO|", "GOV_OWNED_PROMO|")):
+            is_owned = line.startswith("GOV_OWNED_PROMO|")
             parts = line.split("|")
             if len(parts) >= 5:
                 gov_type = parts[1]
-                promos_by_gov.setdefault(gov_type, []).append(
-                    GovernorPromotion(
-                        promotion_type=parts[2],
-                        name=parts[3],
-                        description=parts[4],
-                        level=int(parts[5]) if len(parts) > 5 else 0,
-                        column=int(parts[6]) if len(parts) > 6 else 0,
-                    )
+                promo_obj = GovernorPromotion(
+                    promotion_type=parts[2],
+                    name=parts[3],
+                    description=parts[4],
+                    level=int(parts[5]) if len(parts) > 5 and parts[5] else 0,
+                    column=int(parts[6]) if len(parts) > 6 and parts[6] else 0,
+                    prereqs=[p for p in parts[7].split(",") if p] if len(parts) > 7 and parts[7] else [],
+                    era_required=parts[8] if len(parts) > 8 else "",
                 )
+                if is_owned:
+                    owned_promos_by_gov.setdefault(gov_type, []).append(promo_obj)
+                else:
+                    promos_by_gov.setdefault(gov_type, []).append(promo_obj)
         elif line.startswith("AVAILABLE|"):
             parts = line.split("|")
             if len(parts) >= 4:
@@ -788,6 +966,7 @@ def parse_governors_response(lines: list[str]) -> GovernorStatus:
     # Attach promotions to their governors
     for gov in appointed:
         gov.available_promotions = promos_by_gov.get(gov.governor_type, [])
+        gov.owned_promotions = owned_promos_by_gov.get(gov.governor_type, [])
 
     # Attach promotions to available governors, split out base ability
     for gov in available:
@@ -859,11 +1038,22 @@ def parse_unit_promotions_response(lines: list[str]) -> UnitPromotionStatus:
 def parse_city_states_response(lines: list[str]) -> EnvoyStatus:
     """Parse TOKENS| and CS| lines from build_city_states_query."""
     tokens = 0
+    inf_pts = 0.0
+    inf_pt = 0.0
+    inf_thresh = 0
     city_states: list[CityStateInfo] = []
 
     for line in lines:
         if line.startswith("TOKENS|"):
-            tokens = int(line.split("|")[1])
+            p = line.split("|")
+            tokens = int(p[1])
+            if len(p) >= 5:
+                try:
+                    inf_pts = float(p[2])
+                    inf_pt = float(p[3])
+                    inf_thresh = int(float(p[4]))
+                except ValueError:
+                    pass
         elif line.startswith("CS|"):
             parts = line.split("|")
             if len(parts) >= 8:
@@ -876,10 +1066,22 @@ def parse_city_states_response(lines: list[str]) -> EnvoyStatus:
                         suzerain_id=int(parts[5]),
                         suzerain_name=parts[6],
                         can_send_envoy=parts[7] == "1",
+                        quest=parts[8] if len(parts) > 8 else "",
+                        suzerain_bonus=parts[9] if len(parts) > 9 else "",
+                        suzerain_envoys=int(parts[10]) if len(parts) > 10 and parts[10].isdigit() else 0,
+                        rival_envoys=[r for r in parts[11].split(",") if r] if len(parts) > 11 and parts[11] else [],
+                        levy_cost=int(parts[12]) if len(parts) > 12 and parts[12].isdigit() else 0,
+                        at_war=len(parts) > 13 and parts[13] == "1",
                     )
                 )
 
-    return EnvoyStatus(tokens_available=tokens, city_states=city_states)
+    return EnvoyStatus(
+        tokens_available=tokens,
+        city_states=city_states,
+        influence_points=inf_pts,
+        influence_per_turn=inf_pt,
+        influence_threshold=inf_thresh,
+    )
 
 
 def parse_dedications_response(lines: list[str]) -> DedicationStatus:
@@ -890,6 +1092,7 @@ def parse_dedications_response(lines: list[str]) -> DedicationStatus:
     dark_threshold = 0
     golden_threshold = 0
     selections_allowed = 0
+    turns_until_next_era = -1
     active: list[str] = []
     choices: list[DedicationChoice] = []
 
@@ -903,6 +1106,11 @@ def parse_dedications_response(lines: list[str]) -> DedicationStatus:
                 dark_threshold = int(parts[4])
                 golden_threshold = int(parts[5])
                 selections_allowed = int(parts[6])
+                if len(parts) >= 8 and parts[7]:
+                    try:
+                        turns_until_next_era = int(parts[7])
+                    except ValueError:
+                        pass
         elif line.startswith("ACTIVE|"):
             active.append(line.split("|", 1)[1])
         elif line.startswith("CHOICE|"):
@@ -927,4 +1135,5 @@ def parse_dedications_response(lines: list[str]) -> DedicationStatus:
         selections_allowed=selections_allowed,
         active=active,
         choices=choices,
+        turns_until_next_era=turns_until_next_era,
     )
