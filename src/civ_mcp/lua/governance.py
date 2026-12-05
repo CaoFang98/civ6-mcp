@@ -160,10 +160,27 @@ local pGovs = Players[me]:GetGovernors()
 local pts = pGovs:GetGovernorPoints()
 local spent = pGovs:GetGovernorPointsSpent()
 local canAppoint = pGovs:CanAppoint() and "1" or "0"
-print("STATUS|" .. pts .. "|" .. spent .. "|" .. canAppoint)
+local ssByGov = {}
+local joinedSS = ""
+if GameInfo.SecretSocieties then
+    for ss in GameInfo.SecretSocieties() do
+        if ss.GovernorType then ssByGov[ss.GovernorType] = ss end
+    end
+    if pGovs.GetSecretSociety then
+        local okSS, ssHash = pcall(function() return pGovs:GetSecretSociety() end)
+        if okSS and ssHash and ssHash ~= -1 then
+            local ssDef = GameInfo.SecretSocieties[ssHash]
+            if ssDef then
+                joinedSS = Locale.Lookup(ssDef.Name):gsub("|", "/")
+            end
+        end
+    end
+end
+print("STATUS|" .. pts .. "|" .. spent .. "|" .. canAppoint .. "|" .. joinedSS)
 local appointedTypes = {}
 for row in GameInfo.Governors() do
-    if row.TransitionStrength and row.TransitionStrength > 0 and pGovs:HasGovernor(row.Hash) then
+    local isSS = ssByGov[row.GovernorType] ~= nil
+    if ((row.TransitionStrength and row.TransitionStrength > 0) or isSS) and pGovs:HasGovernor(row.Hash) then
         appointedTypes[row.GovernorType] = true
         local g = pGovs:GetGovernor(row.Hash)
         local gName = Locale.Lookup(row.Name)
@@ -179,7 +196,7 @@ for row in GameInfo.Governors() do
             established = g:IsEstablished() and "1" or "0"
             if not g:IsEstablished() then turnsLeft = g:GetTurnsToEstablish() end
         end
-        print("APPOINTED|" .. row.GovernorType .. "|" .. gName:gsub("|","/") .. "|" .. gTitle:gsub("|","/") .. "|" .. cityID .. "|" .. cityName:gsub("|","/") .. "|" .. established .. "|" .. turnsLeft)
+        print("APPOINTED|" .. row.GovernorType .. "|" .. gName:gsub("|","/") .. "|" .. gTitle:gsub("|","/") .. "|" .. cityID .. "|" .. cityName:gsub("|","/") .. "|" .. established .. "|" .. turnsLeft .. "|" .. (isSS and "1" or "0"))
         for promo in GameInfo.GovernorPromotionSets() do
             if promo.GovernorType == row.GovernorType then
                 local promoRow = GameInfo.GovernorPromotions[promo.GovernorPromotion]
@@ -195,11 +212,17 @@ for row in GameInfo.Governors() do
     end
 end
 for gov in GameInfo.Governors() do
-    if gov.TransitionStrength and gov.TransitionStrength > 0 and not appointedTypes[gov.GovernorType] then
+    local isSS = ssByGov[gov.GovernorType] ~= nil
+    local canEver = true
+    if pGovs.CanEverAppointGovernor then
+        local okCan, res = pcall(function() return pGovs:CanEverAppointGovernor(gov.Hash) end)
+        if okCan then canEver = res end
+    end
+    if ((gov.TransitionStrength and gov.TransitionStrength > 0) or isSS) and not appointedTypes[gov.GovernorType] and canEver then
         local gName = Locale.Lookup(gov.Name)
         local gTitle = Locale.Lookup(gov.Title)
         local gDesc = gov.Description and Locale.Lookup(gov.Description):gsub("|", "/"):gsub("\\n", " ") or ""
-        print("AVAILABLE|" .. gov.GovernorType .. "|" .. gName:gsub("|","/") .. "|" .. gTitle:gsub("|","/") .. "|" .. gDesc)
+        print("AVAILABLE|" .. gov.GovernorType .. "|" .. gName:gsub("|","/") .. "|" .. gTitle:gsub("|","/") .. "|" .. gDesc .. "|" .. (isSS and "1" or "0"))
         for promo in GameInfo.GovernorPromotionSets() do
             if promo.GovernorType == gov.GovernorType then
                 local promoRow = GameInfo.GovernorPromotions[promo.GovernorPromotion]
@@ -702,6 +725,7 @@ def parse_governors_response(lines: list[str]) -> GovernorStatus:
     pts_avail = 0
     pts_spent = 0
     can_appoint = False
+    joined_secret_society: str | None = None
     appointed: list[AppointedGovernor] = []
     available: list[GovernorInfo] = []
     # Collect promotions keyed by governor_type, then attach after
@@ -715,6 +739,8 @@ def parse_governors_response(lines: list[str]) -> GovernorStatus:
                 pts_spent = int(parts[2])
                 pts_avail = pts_total - pts_spent
                 can_appoint = parts[3] == "1"
+                if len(parts) >= 5 and parts[4].strip():
+                    joined_secret_society = parts[4].strip()
         elif line.startswith("APPOINTED|"):
             parts = line.split("|")
             if len(parts) >= 7:
@@ -726,6 +752,7 @@ def parse_governors_response(lines: list[str]) -> GovernorStatus:
                         assigned_city_name=parts[5],
                         is_established=parts[6] == "1",
                         turns_to_establish=int(parts[7]) if len(parts) >= 8 else 0,
+                        is_secret_society=len(parts) >= 9 and parts[8] == "1",
                     )
                 )
         elif line.startswith("GOV_PROMO|"):
@@ -750,6 +777,7 @@ def parse_governors_response(lines: list[str]) -> GovernorStatus:
                         name=parts[2],
                         title=parts[3],
                         description=parts[4] if len(parts) > 4 else "",
+                        is_secret_society=len(parts) >= 6 and parts[5] == "1",
                     )
                 )
 
@@ -773,6 +801,7 @@ def parse_governors_response(lines: list[str]) -> GovernorStatus:
         can_appoint=can_appoint,
         appointed=appointed,
         available_to_appoint=available,
+        joined_secret_society=joined_secret_society,
     )
 
 

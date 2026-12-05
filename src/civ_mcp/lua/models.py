@@ -852,6 +852,7 @@ class GovernorInfo:
     base_ability: str = ""  # name of the base (level 0) promotion
     base_ability_desc: str = ""  # description of the base promotion
     promotions: list["GovernorPromotion"] = field(default_factory=list)
+    is_secret_society: bool = False
 
 
 @dataclass
@@ -876,6 +877,7 @@ class AppointedGovernor:
     is_established: bool
     turns_to_establish: int = 0
     available_promotions: list[GovernorPromotion] = field(default_factory=list)
+    is_secret_society: bool = False
 
 
 @dataclass
@@ -887,6 +889,7 @@ class GovernorStatus:
     can_appoint: bool
     appointed: list[AppointedGovernor] = field(default_factory=list)
     available_to_appoint: list[GovernorInfo] = field(default_factory=list)
+    joined_secret_society: str | None = None
 
 
 @dataclass

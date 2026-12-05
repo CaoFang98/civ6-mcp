@@ -372,3 +372,66 @@ class TestParseEndTurnBlocking:
 
     def test_empty_lines(self):
         assert parse_end_turn_blocking([]) == []
+
+
+# ---------------------------------------------------------------------------
+# parse_governors_response & narrate_governors (Secret Societies)
+# ---------------------------------------------------------------------------
+
+
+class TestGovernorsSecretSocieties:
+    def test_query_uses_native_can_ever_appoint_filter(self):
+        from civ_mcp.lua.governance import build_governors_query
+
+        lua = build_governors_query()
+        assert "CanEverAppointGovernor" in lua
+        assert "GameInfo.SecretSocieties" in lua
+        assert "GetSecretSociety" in lua
+
+    def test_parse_and_narrate_discovered_secret_society(self):
+        from civ_mcp.lua.governance import parse_governors_response
+        from civ_mcp.narrate import narrate_governors
+
+        status = parse_governors_response(
+            [
+                "STATUS|1|0|1|",
+                "AVAILABLE|GOVERNOR_THE_EDUCATOR|平伽拉|教育家|科技文化总督|0",
+                "AVAILABLE|GOVERNOR_OWLS_OF_MINERVA|弥涅耳瓦夜鹰|秘密结社|经济外交结社|1",
+                "GOV_PROMO|GOVERNOR_OWLS_OF_MINERVA|GOVERNOR_PROMOTION_OWLS_OF_MINERVA_1|入会仪式|获得1个经济政策槽位|0|0",
+            ]
+        )
+        assert status.points_available == 1
+        assert status.joined_secret_society is None
+        assert len(status.available_to_appoint) == 2
+        assert status.available_to_appoint[0].is_secret_society is False
+        assert status.available_to_appoint[1].is_secret_society is True
+        text = narrate_governors(status)
+        assert "Discovered Secret Societies available to join: 弥涅耳瓦夜鹰 (GOVERNOR_OWLS_OF_MINERVA)" in text
+        assert "optional" in text
+        assert "[SECRET SOCIETY" in text
+
+    def test_parse_and_narrate_joined_secret_society_and_legacy_lines(self):
+        from civ_mcp.lua.governance import parse_governors_response
+        from civ_mcp.narrate import narrate_governors
+
+        joined = parse_governors_response(
+            [
+                "STATUS|2|1|1|弥涅耳瓦夜鹰",
+                "APPOINTED|GOVERNOR_OWLS_OF_MINERVA|弥涅耳瓦夜鹰|秘密结社|-1|Unassigned|1|0|1",
+            ]
+        )
+        assert joined.joined_secret_society == "弥涅耳瓦夜鹰"
+        assert joined.appointed[0].is_secret_society is True
+        text = narrate_governors(joined)
+        assert "Secret Society: 弥涅耳瓦夜鹰 (joined" in text
+        assert "empire-wide, no city assignment needed" in text
+
+        # Legacy format without trailing secret-society columns remains compatible
+        legacy = parse_governors_response(
+            [
+                "STATUS|1|0|1",
+                "AVAILABLE|GOVERNOR_THE_EDUCATOR|Pingala|Educator|Science",
+            ]
+        )
+        assert legacy.joined_secret_society is None
+        assert legacy.available_to_appoint[0].is_secret_society is False

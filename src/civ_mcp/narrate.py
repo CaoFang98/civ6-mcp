@@ -1139,11 +1139,26 @@ def narrate_governors(gov: lq.GovernorStatus) -> str:
     ]
     if gov.can_appoint:
         lines.append("** Can appoint a new governor! **")
+    if gov.joined_secret_society:
+        lines.append(
+            f"Secret Society: {gov.joined_secret_society} (joined — other societies locked)"
+        )
+    discovered_societies = [g for g in gov.available_to_appoint if g.is_secret_society]
+    if discovered_societies:
+        names = ", ".join(f"{g.name} ({g.governor_type})" for g in discovered_societies)
+        lines.append(
+            f"Discovered Secret Societies available to join: {names} "
+            "(optional — joining permanently locks out other societies; you may also appoint a regular governor or save points)"
+        )
 
     if gov.appointed:
         lines.append(f"\nAppointed ({len(gov.appointed)}):")
         for g in gov.appointed:
-            if g.assigned_city_id >= 0:
+            if g.is_secret_society:
+                lines.append(
+                    f"  {g.name} ({g.governor_type}) — Secret Society (empire-wide, no city assignment needed)"
+                )
+            elif g.assigned_city_id >= 0:
                 est = (
                     " (established)"
                     if g.is_established
@@ -1164,7 +1179,12 @@ def narrate_governors(gov: lq.GovernorStatus) -> str:
     if gov.available_to_appoint:
         lines.append(f"\nAvailable to appoint ({len(gov.available_to_appoint)}):")
         for g in gov.available_to_appoint:
-            lines.append(f"  {g.name} — {g.title} ({g.governor_type})")
+            tag = (
+                " [SECRET SOCIETY — discovered, empire-wide, no city assignment; joining locks out other societies]"
+                if g.is_secret_society
+                else ""
+            )
+            lines.append(f"  {g.name} — {g.title} ({g.governor_type}){tag}")
             if g.description:
                 lines.append(f"    {g.description}")
             if g.base_ability:
