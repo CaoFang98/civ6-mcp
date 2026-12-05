@@ -459,8 +459,12 @@ for i = 0, 62 do
         local suzID = csInfluence:GetSuzerain() or -1
         local suzName = "None"
         if suzID >= 0 and suzID ~= 63 then
-            local sCfg = PlayerConfigurations[suzID]
-            if sCfg then suzName = Locale.Lookup(sCfg:GetCivilizationShortDescription()) end
+            if suzID == me or pDiplo:HasMet(suzID) then
+                local sCfg = PlayerConfigurations[suzID]
+                if sCfg then suzName = Locale.Lookup(sCfg:GetCivilizationShortDescription()) end
+            else
+                suzName = "Unmet Civilization"
+            end
         end
         local canSend = pInfluence:CanGiveTokensToPlayer(i) and "1" or "0"
         print("CS|" .. i .. "|" .. name:gsub("|","/") .. "|" .. csType .. "|" .. envoys .. "|" .. suzID .. "|" .. suzName:gsub("|","/") .. "|" .. canSend)

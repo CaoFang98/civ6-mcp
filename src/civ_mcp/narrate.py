@@ -1840,27 +1840,30 @@ def narrate_victory_progress(vp: lq.VictoryProgress) -> str:
             f"Mil {p.military_strength}{marker}"
         )
 
-    # --- Demographics (all civilizations, anonymized) ---
+    # --- Demographics (met civilizations only) ---
     if vp.demographics:
         lines.append("")
-        lines.append("DEMOGRAPHICS (all civilizations)")
-        label_map = {
-            "Population": "Population",
-            "Soldiers": "Soldiers",
-            "CropYield": "Crop Yield",
-            "GNP": "GNP",
-            "Land": "Land",
-            "Goods": "Goods",
-        }
-        for key in ["Population", "Soldiers", "CropYield", "GNP", "Land", "Goods"]:
-            d = vp.demographics.get(key)
-            if d:
-                label = label_map.get(key, key)
-                lines.append(
-                    f"  {label:12s} Rank {d.rank} | "
-                    f"Ours: {d.value:.0f} | Best: {d.best:.0f} | "
-                    f"Avg: {d.average:.1f} | Worst: {d.worst:.0f}"
-                )
+        if len(vp.players) <= 1:
+            lines.append("DEMOGRAPHICS (met civilizations — no rivals met yet)")
+        else:
+            lines.append(f"DEMOGRAPHICS (met civilizations: {len(vp.players)})")
+            label_map = {
+                "Population": "Population",
+                "Soldiers": "Soldiers",
+                "CropYield": "Crop Yield",
+                "GNP": "GNP",
+                "Land": "Land",
+                "Goods": "Goods",
+            }
+            for key in ["Population", "Soldiers", "CropYield", "GNP", "Land", "Goods"]:
+                d = vp.demographics.get(key)
+                if d:
+                    label = label_map.get(key, key)
+                    lines.append(
+                        f"  {label:12s} Rank {d.rank} | "
+                        f"Ours: {d.value:.0f} | Best: {d.best:.0f} | "
+                        f"Avg: {d.average:.1f} | Worst: {d.worst:.0f}"
+                    )
 
     # --- Victory Path Assessment ---
     if us:
@@ -1883,6 +1886,14 @@ def narrate_victory_progress(vp: lq.VictoryProgress) -> str:
                         f"Space race started ({us.science_vp}/{us.science_vp_needed} VP)",
                     )
                 )
+            elif len(vp.players) <= 1:
+                assessments.append(
+                    (
+                        "Science",
+                        50,
+                        f"No rivals met yet ({us.techs_researched} techs researched)",
+                    )
+                )
             elif sci_gap <= 5:
                 assessments.append(
                     ("Science", 60, f"Near tech lead ({sci_gap} behind {best_label})")
@@ -1900,7 +1911,7 @@ def narrate_victory_progress(vp: lq.VictoryProgress) -> str:
                     )
                 )
 
-        # Domination: check our military vs all civs (use demographics Soldiers for full picture)
+        # Domination: check our military vs met civs only
         if all_enabled or "VICTORY_CONQUEST" in ev:
             soldiers_demo = vp.demographics.get("Soldiers")
             our_holds = vp.capitals_held.get(us.name, True)
@@ -1912,6 +1923,14 @@ def narrate_victory_progress(vp: lq.VictoryProgress) -> str:
             if not our_holds:
                 assessments.append(
                     ("Domination", 5, "CAPITAL LOST — defensive priority!")
+                )
+            elif len(vp.players) <= 1:
+                assessments.append(
+                    (
+                        "Domination",
+                        20,
+                        f"No rivals met yet (our military {us.military_strength})",
+                    )
                 )
             elif us.military_strength >= best_mil * 0.8:
                 rivals_with_caps = sum(
@@ -1999,14 +2018,16 @@ def narrate_victory_progress(vp: lq.VictoryProgress) -> str:
                     ("Diplomatic", 20, f"{us.diplomatic_vp}/20 VP — slow accumulation")
                 )
 
-        # Score: always a fallback — use demographics rank if available
+        # Score: always a fallback — met civilizations only
         pop_demo = vp.demographics.get("Population")
-        if pop_demo:
+        if len(vp.players) <= 1:
+            assessments.append(("Score", 25, "No rivals met yet — rankings unavailable"))
+        elif pop_demo:
             assessments.append(
                 (
                     "Score",
                     50 if pop_demo.rank <= 2 else 25,
-                    f"Rank #{pop_demo.rank} by population (proxy for score)",
+                    f"Rank #{pop_demo.rank} by met-civ population (proxy for score)",
                 )
             )
         else:

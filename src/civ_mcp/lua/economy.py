@@ -271,19 +271,20 @@ if found == 0 then
     else
         print("WARN:CANNOT_START|CanStartOperation blocked all destinations.")
     end
+    local pDiplo = Players[me]:GetDiplomacy()
+    local pVis = PlayersVisibility[me]
     for i = 0, 62 do
         if Players[i]:IsAlive() and i ~= 63 then
+            local met = (i == me) or (pDiplo ~= nil and pDiplo:HasMet(i))
             local atWar = false
-            if i ~= me then
-                pcall(function()
-                    local pDiplo = Players[me]:GetDiplomacy()
-                    if pDiplo then atWar = pDiplo:IsAtWarWith(i) end
-                end)
+            if i ~= me and met and pDiplo then
+                pcall(function() atWar = pDiplo:IsAtWarWith(i) end)
             end
-            if not atWar then
+            if met and not atWar then
                 for _, city in Players[i]:GetCities():Members() do
                     local cx, cy = city:GetX(), city:GetY()
-                    if cx ~= ux or cy ~= uy then
+                    local revealed = (i == me) or (pVis ~= nil and pVis:IsRevealed(cx, cy))
+                    if revealed and (cx ~= ux or cy ~= uy) then
                         enrichDest(i, city, cx, cy, i == me)
                     end
                 end

@@ -137,8 +137,13 @@ for _, entry in ipairs(timeline) do
         local eraName = eraInfo and Locale.Lookup(eraInfo.Name) or "Unknown"
         local claimant = "Unclaimed"
         if entry.Claimant and entry.Claimant >= 0 then
-            local cfg = PlayerConfigurations[entry.Claimant]
-            if cfg then claimant = Locale.Lookup(cfg:GetCivilizationShortDescription()) end
+            local pDiplo = Players[me]:GetDiplomacy()
+            if entry.Claimant == me or (pDiplo and pDiplo:HasMet(entry.Claimant)) then
+                local cfg = PlayerConfigurations[entry.Claimant]
+                if cfg then claimant = Locale.Lookup(cfg:GetCivilizationShortDescription()) end
+            else
+                claimant = "Unmet Civilization"
+            end
         end
         local myPoints = 0
         local threshold = entry.Cost or 0

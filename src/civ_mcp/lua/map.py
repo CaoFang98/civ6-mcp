@@ -149,6 +149,7 @@ def build_map_area_query(center_x: int, center_y: int, radius: int = 2) -> str:
 local cx, cy, r = {center_x}, {center_y}, {radius}
 local me = Game.GetLocalPlayer()
 local vis = PlayersVisibility[me]
+local pDiplo = Players[me]:GetDiplomacy()
 local pTech = Players[me]:GetTechs()
 {_LUA_RES_VISIBLE}
 for dy = -r, r do
@@ -170,7 +171,11 @@ for dy = -r, r do
                     local cfg = PlayerConfigurations[owner]
                     local p = Players[owner]
                     if cfg and p and p:IsAlive() then
-                        ownerName = Locale.Lookup(cfg:GetCivilizationShortDescription())
+                        if owner == me or (pDiplo and pDiplo:HasMet(owner)) then
+                            ownerName = Locale.Lookup(cfg:GetCivilizationShortDescription())
+                        else
+                            ownerName = "Unmet Civilization"
+                        end
                         if not p:IsMajor() then ownerName = ownerName .. ":CS" end
                     elseif owner == 63 then
                         ownerName = "Barbarian"
@@ -379,6 +384,7 @@ local x, y = unit:GetX(), unit:GetY()
 local plot = Map.GetPlot(x, y)
 if plot:IsWater() then {_bail("ERR:CANNOT_FOUND|Cannot found city on water")} end
 if plot:IsMountain() then {_bail("ERR:CANNOT_FOUND|Cannot found city on mountain")} end
+local vis = PlayersVisibility[me]
 for i = 0, 62 do
     if Players[i] and Players[i]:IsAlive() then
         local cities = Players[i]:GetCities()
@@ -386,7 +392,8 @@ for i = 0, 62 do
             for _, c in cities:Members() do
                 local dist = Map.GetPlotDistance(x, y, c:GetX(), c:GetY())
                 if dist <= 3 then
-                    {_bail_lua('"ERR:CANNOT_FOUND|Too close to " .. Locale.Lookup(c:GetName()) .. " (settler at " .. x .. "," .. y .. ", distance " .. dist .. ", need > 3)"')}
+                    local cLabel = (i == me or (vis and vis:IsRevealed(c:GetX(), c:GetY()))) and Locale.Lookup(c:GetName()) or "an unseen city"
+                    {_bail_lua('"ERR:CANNOT_FOUND|Too close to " .. cLabel .. " (settler at " .. x .. "," .. y .. ", distance " .. dist .. ", need > 3)"')}
                 end
             end
         end
@@ -572,6 +579,7 @@ def build_district_advisor_query(city_id: int, district_type: str) -> str:
     return f"""
 {_lua_get_city(city_id)}
 local pTech = Players[Game.GetLocalPlayer()]:GetTechs()
+{_LUA_RES_VISIBLE}
 local dist = GameInfo.Districts["{district_type}"]
 if dist == nil then {_bail(f"ERR:DISTRICT_NOT_FOUND|{district_type}")} end
 local bq = pCity:GetBuildQueue()
@@ -641,13 +649,8 @@ for _, pIdx in ipairs(plotIndices) do
                 local res = adj:GetResourceType()
                 if res >= 0 then
                     local rInfo = GameInfo.Resources[res]
-                    if rInfo and adj:IsWater() then
-                        local rTechOk = true
-                        if rInfo.PrereqTech then
-                            local rt = GameInfo.Technologies[rInfo.PrereqTech]
-                            if rt and not pTech:HasTech(rt.Index) then rTechOk = false end
-                        end
-                        if rTechOk then sea_resources = sea_resources + 1 end
+                    if rInfo and adj:IsWater() and resVisible(rInfo) then
+                        sea_resources = sea_resources + 1
                     end
                 end
                 local wid = adj:GetWonderType()
@@ -697,6 +700,8 @@ def build_wonder_advisor_query(city_id: int, wonder_name: str) -> str:
     """
     return f"""
 {_lua_get_city(city_id)}
+local pTech = Players[me]:GetTechs()
+{_LUA_RES_VISIBLE}
 local brow = GameInfo.Buildings["{wonder_name}"]
 if brow == nil then {_bail(f"ERR:WONDER_NOT_FOUND|{wonder_name}")} end
 if not brow.IsWonder then {_bail(f"ERR:NOT_A_WONDER|{wonder_name} is not a wonder")} end
@@ -734,7 +739,7 @@ for _, pIdx in ipairs(plotIndices) do
     local res = plot:GetResourceType()
     if res >= 0 then
       local rInfo = GameInfo.Resources[res]
-      if rInfo then resName = rInfo.ResourceType end
+      if rInfo and resVisible(rInfo) then resName = rInfo.ResourceType end
     end
     local impName = "none"
     local imp = plot:GetImprovementType()
@@ -767,6 +772,7 @@ def build_purchasable_tiles_query(city_id: int) -> str:
     return f"""
 {_lua_get_city(city_id)}
 local pTech = Players[me]:GetTechs()
+{_LUA_RES_VISIBLE}
 local targets = CityManager.GetCommandTargets(pCity, CityCommandTypes.PURCHASE, {{[CityCommandTypes.PARAM_PLOT_PURCHASE] = 1}})
 if targets == nil then {_bail("ERR:NO_TARGETS|No purchasable tiles found")} end
 local plotIndices = {{}}
@@ -791,19 +797,12 @@ for _, pIdx in ipairs(plotIndices) do
             local res = plot:GetResourceType()
             if res >= 0 then
                 local rInfo = GameInfo.Resources[res]
-                if rInfo then
-                    local rTechOk = true
-                    if rInfo.PrereqTech then
-                        local rt = GameInfo.Technologies[rInfo.PrereqTech]
-                        if rt and not pTech:HasTech(rt.Index) then rTechOk = false end
-                    end
-                    if rTechOk then
-                        resName = Locale.Lookup(rInfo.Name)
-                        local rc = rInfo.ResourceClassType
-                        if rc == "RESOURCECLASS_STRATEGIC" then resClass = "strategic"
-                        elseif rc == "RESOURCECLASS_LUXURY" then resClass = "luxury"
-                        else resClass = "bonus" end
-                    end
+                if rInfo and resVisible(rInfo) then
+                    resName = Locale.Lookup(rInfo.Name)
+                    local rc = rInfo.ResourceClassType
+                    if rc == "RESOURCECLASS_STRATEGIC" then resClass = "strategic"
+                    elseif rc == "RESOURCECLASS_LUXURY" then resClass = "luxury"
+                    else resClass = "bonus" end
                 end
             end
             local sortKey = 0

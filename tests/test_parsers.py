@@ -435,3 +435,95 @@ class TestGovernorsSecretSocieties:
         )
         assert legacy.joined_secret_society is None
         assert legacy.available_to_appoint[0].is_secret_society is False
+
+
+# ---------------------------------------------------------------------------
+# Fog-of-war & information boundary regression tests
+# ---------------------------------------------------------------------------
+
+
+class TestFogOfWarInformationBoundaries:
+    def test_victory_demographics_and_proximity_filter_unmet_civs(self):
+        from civ_mcp.lua.victory import (
+            build_victory_progress_query,
+            build_victory_proximity_query,
+            parse_victory_progress_response,
+        )
+        from civ_mcp.narrate import narrate_victory_progress
+
+        vp_lua = build_victory_progress_query()
+        # Demographics collection must sit inside `if met then` (not after it)
+        demo_pos = vp_lua.index("-- Demographics:")
+        met_pos = vp_lua.index("if met then")
+        assert demo_pos > met_pos
+        between = vp_lua[met_pos:demo_pos]
+        # Verify the `if met then` block has not closed before Demographics
+        assert "\n        end\n" not in between
+
+        prox_lua = build_victory_proximity_query()
+        assert "(i == me or pDiplo:HasMet(i))" in prox_lua
+        assert "Unknown civilization|" not in prox_lua
+
+        # When 0 rivals are met, narration should not fabricate unmet rankings
+        vp = parse_victory_progress_response(
+            [
+                "VENABLED|VICTORY_TECHNOLOGY|1",
+                "VENABLED|VICTORY_CONQUEST|1",
+                "PLAYER|0|英国|16|0|25|0|0|34|2|1|0|0|0|1|4.5|1.8|5.0|1",
+                "CAPITAL|英国|true",
+                "DEMO|Population|1|3.0|3.0|3.0|3.0",
+                "DEMO|Soldiers|1|34.0|34.0|34.0|34.0",
+            ]
+        )
+        text = narrate_victory_progress(vp)
+        assert "DEMOGRAPHICS (met civilizations — no rivals met yet)" in text
+        assert "DEMOGRAPHICS (all civilizations)" not in text
+        assert "No rivals met yet" in text
+
+    def test_resource_visibility_uses_native_is_resource_visible(self):
+        from civ_mcp.lua._helpers import _LUA_RES_VISIBLE
+        from civ_mcp.lua.map import (
+            build_district_advisor_query,
+            build_purchasable_tiles_query,
+            build_wonder_advisor_query,
+        )
+
+        assert "IsResourceVisible" in _LUA_RES_VISIBLE
+        assert "PrereqCivic" in _LUA_RES_VISIBLE
+        for lua in (
+            build_district_advisor_query(65536, "DISTRICT_HARBOR"),
+            build_wonder_advisor_query(65536, "BUILDING_PYRAMIDS"),
+            build_purchasable_tiles_query(65536),
+        ):
+            assert "IsResourceVisible" in lua
+            assert "resVisible(" in lua
+
+    def test_city_states_great_people_trade_religion_and_map_mask_unmet_info(self):
+        from civ_mcp.lua.economy import build_trade_destinations_query
+        from civ_mcp.lua.governance import build_city_states_query
+        from civ_mcp.lua.great_people import build_great_people_query
+        from civ_mcp.lua.map import build_found_city, build_map_area_query
+        from civ_mcp.lua.religion import build_religion_status_query
+
+        cs_lua = build_city_states_query()
+        assert "if suzID == me or pDiplo:HasMet(suzID)" in cs_lua
+        assert '"Unmet Civilization"' in cs_lua
+
+        gp_lua = build_great_people_query()
+        assert "pDiplo:HasMet(entry.Claimant)" in gp_lua
+        assert '"Unmet Civilization"' in gp_lua
+
+        trade_lua = build_trade_destinations_query(1)
+        assert "pDiplo:HasMet(i)" in trade_lua
+        assert "pVis:IsRevealed(cx, cy)" in trade_lua
+
+        rel_lua = build_religion_status_query()
+        assert "and (i == me or pDiplo:HasMet(i))" in rel_lua
+
+        map_lua = build_map_area_query(10, 10, 2)
+        assert "pDiplo:HasMet(owner)" in map_lua
+        assert '"Unmet Civilization"' in map_lua
+
+        found_lua = build_found_city(1)
+        assert "vis:IsRevealed(c:GetX(), c:GetY())" in found_lua
+        assert '"an unseen city"' in found_lua

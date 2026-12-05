@@ -22,7 +22,7 @@ local relOwner = {}
 local totalMajors = 0
 for i = 0, 62 do
     local p = Players[i]
-    if p and p:IsMajor() and p:IsAlive() then
+    if p and p:IsMajor() and p:IsAlive() and (i == me or pDiplo:HasMet(i)) then
         totalMajors = totalMajors + 1
         local majRel = p:GetReligion():GetReligionInMajorityOfCities()
         if majRel >= 0 then
@@ -32,15 +32,11 @@ for i = 0, 62 do
                 for j = 0, 62 do
                     if Players[j] and Players[j]:IsAlive() and Players[j]:GetReligion():GetReligionTypeCreated() == majRel then creator = j end
                 end
-                if creator >= 0 and creator ~= me then
+                if creator >= 0 and creator ~= me and pDiplo:HasMet(creator) then
                     local rEntry = GameInfo.Religions[majRel]
                     local relName = rEntry and Locale.Lookup(rEntry.Name) or "Unknown"
-                    if pDiplo:HasMet(creator) then
-                        local cfg = PlayerConfigurations[creator]
-                        relOwner[majRel] = Locale.Lookup(cfg:GetCivilizationShortDescription()) .. "|" .. relName
-                    else
-                        relOwner[majRel] = "Unknown civilization|" .. relName
-                    end
+                    local cfg = PlayerConfigurations[creator]
+                    relOwner[majRel] = Locale.Lookup(cfg:GetCivilizationShortDescription()) .. "|" .. relName
                 end
             end
         end
@@ -218,26 +214,26 @@ for i = 0, 62 do
                 local fName = rEntry and Locale.Lookup(rEntry.Name) or "Unknown"
                 print("RELFOUNDED|" .. name .. "|" .. fName)
             end
+            -- Demographics: collect ONLY for self + met civilizations (never leak unmet AI stats)
+            local totalPop = 0
+            local totalFood, totalProd = 0, 0
+            local ownedPlots = 0
+            for _, c in p:GetCities():Members() do
+                totalPop = totalPop + c:GetPopulation()
+                totalFood = totalFood + c:GetYield(0)
+                totalProd = totalProd + c:GetYield(1)
+                local ok, pp = pcall(function() return Map.GetCityPlots():GetPurchasedPlots(c) end)
+                if ok and pp then ownedPlots = ownedPlots + #pp end
+            end
+            local milVal = p:GetStats():GetMilitaryStrength()
+            local netGold = p:GetTreasury():GetGoldYield() - p:GetTreasury():GetTotalMaintenance()
+            table.insert(dPop, {{v=totalPop, mine=(i==me)}})
+            table.insert(dMil, {{v=milVal, mine=(i==me)}})
+            table.insert(dFood, {{v=totalFood, mine=(i==me)}})
+            table.insert(dGold, {{v=netGold, mine=(i==me)}})
+            table.insert(dLand, {{v=ownedPlots, mine=(i==me)}})
+            table.insert(dProd, {{v=totalProd, mine=(i==me)}})
         end
-        -- Demographics: collect for ALL alive majors (anonymized aggregates)
-        local totalPop = 0
-        local totalFood, totalProd = 0, 0
-        local ownedPlots = 0
-        for _, c in p:GetCities():Members() do
-            totalPop = totalPop + c:GetPopulation()
-            totalFood = totalFood + c:GetYield(0)
-            totalProd = totalProd + c:GetYield(1)
-            local ok, pp = pcall(function() return Map.GetCityPlots():GetPurchasedPlots(c) end)
-            if ok and pp then ownedPlots = ownedPlots + #pp end
-        end
-        local milVal = p:GetStats():GetMilitaryStrength()
-        local netGold = p:GetTreasury():GetGoldYield() - p:GetTreasury():GetTotalMaintenance()
-        table.insert(dPop, {{v=totalPop, mine=(i==me)}})
-        table.insert(dMil, {{v=milVal, mine=(i==me)}})
-        table.insert(dFood, {{v=totalFood, mine=(i==me)}})
-        table.insert(dGold, {{v=netGold, mine=(i==me)}})
-        table.insert(dLand, {{v=ownedPlots, mine=(i==me)}})
-        table.insert(dProd, {{v=totalProd, mine=(i==me)}})
     end
 end
 local function emitDemo(label, arr)

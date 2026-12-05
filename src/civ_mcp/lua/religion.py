@@ -335,7 +335,7 @@ local relTotals = {}
 local nMajors = 0
 for i = 0, 62 do
     local p = Players[i]
-    if p and p:IsMajor() and p:IsAlive() then
+    if p and p:IsMajor() and p:IsAlive() and (i == me or pDiplo:HasMet(i)) then
         nMajors = nMajors + 1
         local majRel = p:GetReligion():GetReligionInMajorityOfCities()
         if majRel >= 0 then

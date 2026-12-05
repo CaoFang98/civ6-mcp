@@ -105,12 +105,27 @@ def _int(s: str) -> int:
 # Interpolate into f-string builders with {_LUA_RES_VISIBLE} etc.
 # ---------------------------------------------------------------------------
 
-# Resource visibility check — expects ``pTech`` in scope.
+# Resource visibility check — uses native PlayerResources:IsResourceVisible (covers
+# PrereqTech, PrereqCivic, and Secret Society resources like RESOURCE_LEY_LINE),
+# with fallback to PrereqTech/PrereqCivic if IsResourceVisible is unavailable.
 _LUA_RES_VISIBLE = """\
+local _pResVis = Players[Game.GetLocalPlayer()]:GetResources()
 local function resVisible(resEntry)
-    if not resEntry.PrereqTech then return true end
-    local t = GameInfo.Technologies[resEntry.PrereqTech]
-    return t and pTech:HasTech(t.Index)
+    if not resEntry then return false end
+    if _pResVis and _pResVis.IsResourceVisible then
+        local ok, vis = pcall(function() return _pResVis:IsResourceVisible(resEntry.Index) end)
+        if ok and vis ~= nil then return vis end
+    end
+    if resEntry.PrereqTech then
+        local t = GameInfo.Technologies[resEntry.PrereqTech]
+        if not (t and pTech and pTech:HasTech(t.Index)) then return false end
+    end
+    if resEntry.PrereqCivic then
+        local c = GameInfo.Civics[resEntry.PrereqCivic]
+        local pCul = Players[Game.GetLocalPlayer()]:GetCulture()
+        if not (c and pCul and pCul:HasCivic(c.Index)) then return false end
+    end
+    return true
 end"""
 
 # Victory-enabled check — prints VENABLED| lines for each enabled victory type.
