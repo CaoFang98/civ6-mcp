@@ -520,10 +520,22 @@ def build_empire_resources_query() -> str:
 local me = Game.GetLocalPlayer()
 local vis = PlayersVisibility[me]
 local pRes = Players[me]:GetResources()
+local pTech = Players[me]:GetTechs()
+{RES_VISIBLE}
 local classMap = {RESOURCECLASS_STRATEGIC="strategic", RESOURCECLASS_LUXURY="luxury", RESOURCECLASS_BONUS="bonus"}
+-- Monopolies & Corporations mode (if active)
+local pEcon = nil
+local mapResTotals = nil
+pcall(function()
+    if Game.GetEconomicManager then
+        pEcon = Game.GetEconomicManager()
+        if pEcon and pEcon.GetMapResources then mapResTotals = pEcon:GetMapResources() end
+    end
+end)
+local monopolyByRes = {}
 -- Stockpile info for strategic and luxury resources
 for row in GameInfo.Resources() do
-    if pRes:IsResourceVisible(row.Index) then
+    if resVisible(row) then
         local cls = classMap[row.ResourceClassType]
         if cls == "strategic" then
             local amt = pRes:GetResourceAmount(row.Index)
@@ -538,6 +550,15 @@ for row in GameInfo.Resources() do
             if amt > 0 then
                 local rName = row.ResourceType:gsub("RESOURCE_", "")
                 print("LUXURY_OWNED|" .. rName .. "|" .. amt)
+            end
+            if pEcon and mapResTotals and mapResTotals[row.Index] and mapResTotals[row.Index] > 0 then
+                local okC, controlled = pcall(function() return pEcon:GetNumControlledResources(me, row.Index) end)
+                if okC and controlled and controlled > 0 then
+                    local totalMap = mapResTotals[row.Index]
+                    local pct = math.floor(controlled * 100 / totalMap)
+                    local tag = (pct >= 60) and " MONOPOLY" or ""
+                    monopolyByRes[row.Index] = controlled .. "/" .. totalMap .. " (" .. pct .. "%" .. tag .. ")"
+                end
             end
         end
     end
@@ -554,20 +575,34 @@ for x = 0, mapW - 1 do
         local plot = Map.GetPlot(x, y)
         if plot and plot:GetOwner() == me then
             local rIdx = plot:GetResourceType()
-            if rIdx >= 0 and pRes:IsResourceVisible(rIdx) then
+            if rIdx >= 0 then
                 local resEntry = GameInfo.Resources[rIdx]
-                local rName = resEntry.ResourceType:gsub("RESOURCE_", "")
-                local rClass = classMap[resEntry.ResourceClassType] or "bonus"
-                local impIdx = plot:GetImprovementType()
-                local improved = "0"
-                if impIdx >= 0 then improved = "1" end
-                print("OWNED|" .. rName .. "|" .. rClass .. "|" .. improved .. "|" .. x .. "," .. y)
-                seen[x .. "," .. y] = true
+                if resEntry and resVisible(resEntry) then
+                    local rName = resEntry.ResourceType:gsub("RESOURCE_", "")
+                    local rClass = classMap[resEntry.ResourceClassType] or "bonus"
+                    local impIdx = plot:GetImprovementType()
+                    local impType = ""
+                    local isPillaged = "0"
+                    local improved = "0"
+                    if impIdx >= 0 then
+                        local impRow = GameInfo.Improvements[impIdx]
+                        if impRow then impType = impRow.ImprovementType:gsub("IMPROVEMENT_", "") end
+                        local okP, pil = pcall(function() return plot:IsImprovementPillaged() end)
+                        if okP and pil then
+                            isPillaged = "1"
+                        else
+                            improved = "1"
+                        end
+                    end
+                    local mono = monopolyByRes[rIdx] or ""
+                    print("OWNED|" .. rName .. "|" .. rClass .. "|" .. improved .. "|" .. x .. "," .. y .. "|" .. isPillaged .. "|" .. impType .. "|" .. mono)
+                    seen[x .. "," .. y] = true
+                end
             end
         end
     end
 end
--- Scan radius 5 around each city for unowned visible resources
+-- Scan radius 5 around each city for TRULY unowned (owner == -1) revealed resources
 for _, city in ipairs(myCities) do
     for dy = -5, 5 do
         for dx = -5, 5 do
@@ -575,15 +610,17 @@ for _, city in ipairs(myCities) do
             local key = tx .. "," .. ty
             if not seen[key] then
                 local tPlot = Map.GetPlot(tx, ty)
-                if tPlot and vis:IsRevealed(tPlot:GetIndex()) and tPlot:GetOwner() ~= me then
+                if tPlot and vis:IsRevealed(tPlot:GetIndex()) and tPlot:GetOwner() == -1 then
                     local rIdx = tPlot:GetResourceType()
-                    if rIdx >= 0 and pRes:IsResourceVisible(rIdx) then
+                    if rIdx >= 0 then
                         local resEntry = GameInfo.Resources[rIdx]
-                        local rName = resEntry.ResourceType:gsub("RESOURCE_", "")
-                        local rClass = classMap[resEntry.ResourceClassType] or "bonus"
-                        local dist = Map.GetPlotDistance(city.x, city.y, tx, ty)
-                        print("NEARBY|" .. rName .. "|" .. rClass .. "|" .. tx .. "," .. ty .. "|" .. city.name .. "|" .. dist)
-                        seen[key] = true
+                        if resEntry and resVisible(resEntry) then
+                            local rName = resEntry.ResourceType:gsub("RESOURCE_", "")
+                            local rClass = classMap[resEntry.ResourceClassType] or "bonus"
+                            local dist = Map.GetPlotDistance(city.x, city.y, tx, ty)
+                            print("NEARBY|" .. rName .. "|" .. rClass .. "|" .. tx .. "," .. ty .. "|" .. city.name .. "|" .. dist)
+                            seen[key] = true
+                        end
                     end
                 end
             end
@@ -1066,6 +1103,9 @@ def parse_empire_resources_response(
                     improved=parts[3] == "1",
                     x=int(x_str),
                     y=int(y_str),
+                    pillaged=len(parts) > 5 and parts[5] == "1",
+                    improvement_type=parts[6] if len(parts) > 6 else "",
+                    monopoly_info=parts[7] if len(parts) > 7 else "",
                 )
             )
         elif line.startswith("NEARBY|"):

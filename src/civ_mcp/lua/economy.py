@@ -135,10 +135,19 @@ for _, city in Players[me]:GetCities():Members() do
                         end)
                     end
                 end
-                -- Yields
+                -- Yields & trader position/duration
                 local oy = fmtY(r.OriginYields)
                 local dy = fmtY(r.DestinationYields)
-                print("ROUTE|" .. tid .. "|" .. origName .. "|" .. destName .. "|" .. ownerName .. "|" .. (isDom and "1" or "0") .. "|" .. (isCS and "1" or "0") .. "|" .. (hasQ and "1" or "0") .. "|" .. (hasTP and "1" or "0") .. "|" .. pOut .. "|" .. relOut .. "|" .. pIn .. "|" .. relIn .. "|" .. oy .. "|" .. dy)
+                local tx, ty = -1, -1
+                local tRem = -1
+                pcall(function()
+                    local tu = Players[me]:GetUnits():FindID(tid)
+                    if tu then tx, ty = tu:GetX(), tu:GetY() end
+                end)
+                pcall(function()
+                    if r.TurnsRemaining ~= nil then tRem = math.floor(r.TurnsRemaining) end
+                end)
+                print("ROUTE|" .. tid .. "|" .. origName .. "|" .. destName .. "|" .. ownerName .. "|" .. (isDom and "1" or "0") .. "|" .. (isCS and "1" or "0") .. "|" .. (hasQ and "1" or "0") .. "|" .. (hasTP and "1" or "0") .. "|" .. pOut .. "|" .. relOut .. "|" .. pIn .. "|" .. relIn .. "|" .. oy .. "|" .. dy .. "|" .. tx .. "," .. ty .. "|" .. tRem)
             end
         end
     end)
@@ -356,11 +365,24 @@ def parse_trade_routes_response(lines: list[str]) -> TradeRouteStatus:
             parts = line.split("|")
             if len(parts) >= 15:
                 uid = int(parts[1])
+                tx, ty = 0, 0
+                if len(parts) > 15 and "," in parts[15]:
+                    xs, ys = parts[15].split(",", 1)
+                    try:
+                        tx, ty = int(xs), int(ys)
+                    except ValueError:
+                        pass
+                t_rem = -1
+                if len(parts) > 16 and parts[16]:
+                    try:
+                        t_rem = int(parts[16])
+                    except ValueError:
+                        pass
                 traders.append(
                     TraderInfo(
                         unit_id=uid,
-                        x=0,
-                        y=0,  # active traders don't need position
+                        x=tx,
+                        y=ty,
                         has_moves=False,
                         on_route=True,
                         route_origin=parts[2],
@@ -369,6 +391,8 @@ def parse_trade_routes_response(lines: list[str]) -> TradeRouteStatus:
                         is_domestic=parts[5] == "1",
                         is_city_state=parts[6] == "1",
                         has_quest=parts[7] == "1",
+                        has_trading_post=parts[8] == "1",
+                        turns_remaining=t_rem,
                         origin_yields=_parse_compact_yields(parts[13]),
                         dest_yields=_parse_compact_yields(parts[14]),
                         pressure_out=float(parts[9]) if parts[9] else 0.0,

@@ -120,6 +120,37 @@ if inSession then
         end
     end
 end
+-- Active Emergencies & Scored Competitions (GS)
+pcall(function()
+    local em = Game.GetEmergencyManager()
+    if em and em.GetEmergencyInfoTable then
+        local eTable = em:GetEmergencyInfoTable(me)
+        if eTable then
+            for _, emInfo in ipairs(eTable) do
+                local eName = emInfo.NameText and Locale.Lookup(emInfo.NameText):gsub("|", "/") or tostring(emInfo.EmergencyType or "Emergency")
+                local turnsLeftE = emInfo.TurnsLeft or -1
+                local tgtLbl = ""
+                if emInfo.TargetID ~= nil and emInfo.TargetID >= 0 and PlayerConfigurations[emInfo.TargetID] then
+                    if emInfo.TargetID == me or pDiplo:HasMet(emInfo.TargetID) then
+                        tgtLbl = Locale.Lookup(PlayerConfigurations[emInfo.TargetID]:GetCivilizationShortDescription()):gsub("|", "/")
+                    else
+                        tgtLbl = "Unmet Player"
+                    end
+                end
+                local myScore = ""
+                if emInfo.MemberData then
+                    for _, m in ipairs(emInfo.MemberData) do
+                        if m.PlayerID == me and m.Score ~= nil then
+                            myScore = "our score: " .. tostring(m.Score)
+                            break
+                        end
+                    end
+                end
+                print("WC_EMERG|" .. eName .. "|" .. tgtLbl .. "|" .. turnsLeftE .. "|" .. myScore)
+            end
+        end
+    end
+end)
 print("{SENTINEL}")
 """
 
@@ -173,6 +204,13 @@ def parse_world_congress_response(lines: list[str]) -> WorldCongressStatus:
                     description=parts[6] if len(parts) > 6 else "",
                 )
             )
+        elif line.startswith("WC_EMERG|"):
+            parts = line.split("|")
+            if len(parts) >= 4:
+                tgt = f" (target: {parts[2]})" if parts[2] else ""
+                tl = f", {parts[3]}t left" if parts[3] and parts[3] != "-1" else ""
+                sc = f" — {parts[4]}" if len(parts) > 4 and parts[4] else ""
+                status.emergencies.append(f"{parts[1]}{tgt}{tl}{sc}")
     return status
 
 

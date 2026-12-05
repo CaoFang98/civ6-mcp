@@ -49,15 +49,55 @@ for i = 0, 62 do
             local hasEmb = pDiplo:HasEmbassyAt(i) and "1" or "0"
             local theyDel = Players[i]:GetDiplomacy():HasDelegationAt(me) and "1" or "0"
             local theyEmb = Players[i]:GetDiplomacy():HasEmbassyAt(me) and "1" or "0"
-            print("CIV|" .. i .. "|" .. civName .. "|" .. leaderName .. "|" .. met .. "|" .. war .. "|" .. stateName .. "|" .. grievances .. "|" .. vis .. "|" .. hasDel .. "|" .. hasEmb .. "|" .. theyDel .. "|" .. theyEmb)
+            local weOB, theyOB = "0", "0"
+            pcall(function() weOB = pDiplo:HasOpenBordersFrom(i) and "1" or "0" end)
+            pcall(function() theyOB = Players[i]:GetDiplomacy():HasOpenBordersFrom(me) and "1" or "0" end)
+            print("CIV|" .. i .. "|" .. civName:gsub("|","/") .. "|" .. leaderName:gsub("|","/") .. "|" .. met .. "|" .. war .. "|" .. stateName .. "|" .. grievances .. "|" .. vis .. "|" .. hasDel .. "|" .. hasEmb .. "|" .. theyDel .. "|" .. theyEmb .. "|" .. weOB .. "|" .. theyOB)
+            local timers = {}
+            local curTurn = Game.GetCurrentGameTurn()
+            if stateIdx == 0 then
+                pcall(function()
+                    local rem = pDiplo:GetAllianceTurnsUntilExpiration(i)
+                    if rem and rem > 0 then table.insert(timers, "Alliance:" .. rem .. "t left") end
+                end)
+            elseif stateIdx == 1 then
+                pcall(function()
+                    local ft = pDiplo:GetDeclaredFriendshipTurn(i)
+                    if ft and ft >= 0 then
+                        local dur = 30
+                        pcall(function()
+                            local sp = GameInfo.GameSpeeds[GameConfiguration.GetGameSpeedType()]
+                            if sp and sp.CostMultiplier then dur = math.max(10, math.floor(30 * sp.CostMultiplier / 100 + 0.5)) end
+                        end)
+                        local rem = math.max(0, (ft + dur) - curTurn)
+                        table.insert(timers, "Friendship:" .. rem .. "t left")
+                    end
+                end)
+            elseif stateIdx == 5 then
+                pcall(function()
+                    local dt = pDiplo:GetDenouncedTurn(i)
+                    if dt and dt >= 0 then table.insert(timers, "Denounced since T" .. dt) end
+                end)
+            elseif war == "1" then
+                pcall(function()
+                    local wt = pDiplo:GetAtWarWithTurn(i)
+                    if wt and wt >= 0 then
+                        local canPeace = pDiplo:CanMakePeaceWith(i)
+                        table.insert(timers, "War since T" .. wt .. (canPeace and " (peace available)" or " (peace locked)"))
+                    end
+                end)
+            end
+            if #timers > 0 then print("TIMERS|" .. i .. "|" .. table.concat(timers, ";")) end
             local okMil, milStr = pcall(function() return Players[i]:GetStats():GetMilitaryStrength() end)
             local okMyMil, myMilStr = pcall(function() return Players[me]:GetStats():GetMilitaryStrength() end)
             if okMil and okMyMil then print("MILITARY|" .. i .. "|" .. (milStr or 0) .. "|" .. (myMilStr or 0)) end
             local nCivCities = 0
+            local nRevCities = 0
             for _, ec in Players[i]:GetCities():Members() do
                 nCivCities = nCivCities + 1
                 local ecx, ecy = ec:GetX(), ec:GetY()
                 if pVis:IsRevealed(ecx, ecy) then
+                    nRevCities = nRevCities + 1
                     local ecName = Locale.Lookup(ec:GetName())
                     local ecPop = ec:GetPopulation()
                     local ecLoy, ecLoyPT = 100, 0
@@ -77,7 +117,8 @@ for i = 0, 62 do
                     print("ECITY|" .. i .. "|" .. ecName:gsub("|","/") .. "|" .. ecx .. "," .. ecy .. "|" .. ecPop .. "|" .. string.format("%.0f|%.1f", ecLoy, ecLoyPT) .. "|" .. ecWalls .. "|" .. ecDef)
                 end
             end
-            print("CIVCITIES|" .. i .. "|" .. nCivCities)
+            -- During war, trade screen is closed so total fogged city count is NOT visible
+            print("CIVCITIES|" .. i .. "|" .. (war == "1" and nRevCities or nCivCities))
             local mods = ai:GetDiplomaticModifiers(me)
             if mods then
                 for _, mod in ipairs(mods) do
@@ -106,7 +147,26 @@ for i = 0, 62 do
             if not pDiplo:IsAtWarWith(i) then
                 local canWar = false
                 pcall(function() canWar = pDiplo:CanDeclareWarOn(i) end)
-                if canWar then table.insert(avail, "DECLARE_WAR") end
+                if canWar then
+                    table.insert(avail, "DECLARE_WAR")
+                    local cbList = {}
+                    local cbActions = {
+                        {"DIPLOACTION_DECLARE_SURPRISE_WAR", "Surprise War"},
+                        {"DIPLOACTION_DECLARE_FORMAL_WAR", "Formal War"},
+                        {"DIPLOACTION_DECLARE_HOLY_WAR", "Holy War"},
+                        {"DIPLOACTION_DECLARE_LIBERATION_WAR", "Liberation War"},
+                        {"DIPLOACTION_DECLARE_RECONQUEST_WAR", "Reconquest War"},
+                        {"DIPLOACTION_DECLARE_PROTECTORATE_WAR", "Protectorate War"},
+                        {"DIPLOACTION_DECLARE_COLONIAL_WAR", "Colonial War"},
+                        {"DIPLOACTION_DECLARE_TERRITORIAL_WAR", "Territorial War"},
+                        {"DIPLOACTION_DECLARE_GOLDEN_AGE_WAR", "Golden Age War"},
+                    }
+                    for _, cb in ipairs(cbActions) do
+                        local okCB, valCB = pcall(function() return pDiplo:IsDiplomaticActionValid(cb[1], i, false) end)
+                        if okCB and valCB then table.insert(cbList, cb[2]) end
+                    end
+                    if #cbList > 0 then print("CASUS|" .. i .. "|" .. table.concat(cbList, ",")) end
+                end
             end
             if #avail > 0 then print("ACTIONS|" .. i .. "|" .. table.concat(avail, ",")) end
             -- Agendas (visibility-gated: historical always, random only at SECRET+)
@@ -142,13 +202,26 @@ for i = 0, 62 do
         end
     end
 end
--- Scan for third-party defensive pacts
+-- Scan for third-party defensive pacts, wars, and alliances between met civilizations
 for i = 0, 62 do
     if i ~= me and Players[i] and Players[i]:IsAlive() and Players[i]:IsMajor() and pDiplo:HasMet(i) then
+        local iName = Locale.Lookup(PlayerConfigurations[i]:GetCivilizationShortDescription()):gsub("|", "/")
         for j = i+1, 62 do
             if j ~= me and Players[j] and Players[j]:IsAlive() and Players[j]:IsMajor() and pDiplo:HasMet(j) then
+                local jName = Locale.Lookup(PlayerConfigurations[j]:GetCivilizationShortDescription()):gsub("|", "/")
                 local okP, hp = pcall(function() return Players[i]:GetDiplomacy():HasDefensivePact(j) end)
                 if okP and hp then print("PACT|" .. i .. "|" .. j .. "|DEFENSIVE") end
+                local okW, iw = pcall(function() return Players[i]:GetDiplomacy():IsAtWarWith(j) end)
+                if okW and iw then print("THIRD_WAR|" .. i .. "|" .. j .. "|" .. iName .. "|" .. jName) end
+                local okA, aType = pcall(function()
+                    local st = Players[j]:GetDiplomaticAI():GetDiplomaticStateIndex(i)
+                    if st == 0 then return Players[i]:GetDiplomacy():GetAllianceType(j) end
+                    return -1
+                end)
+                if okA and aType and aType >= 0 then
+                    local aNames = {"Research","Cultural","Economic","Military","Religious"}
+                    print("THIRD_ALLY|" .. i .. "|" .. j .. "|" .. iName .. "|" .. jName .. "|" .. (aNames[aType+1] or "Allied"))
+                end
             end
         end
     end
@@ -217,10 +290,18 @@ for i = 0, 62 do
                         local ok4, sid2 = pcall(function() return item:GetSubTypeID() end); sid2 = (ok4 and sid2) and tostring(sid2) or ""
                         local amount = item:GetAmount() or 0
                         local duration = item:GetDuration() or 0
-                        if itype == DealItemTypes.AGREEMENTS then
+                        elseif itype == DealItemTypes.AGREEMENTS then
                             typeName = "AGREEMENT"
                             if vid == "OPEN_BORDERS" or sid2 == "DIPLOACTION_OPEN_BORDERS" then itemName = "Open Borders"
-                            elseif vid == "JOINT_WAR" or sid2 == "DIPLOACTION_JOINT_WAR" then itemName = "Joint War"
+                            elseif vid == "JOINT_WAR" or sid2 == "DIPLOACTION_JOINT_WAR" then
+                                local tgtStr = ""
+                                pcall(function()
+                                    local tPid = item:GetValueType()
+                                    if tPid and tPid >= 0 and PlayerConfigurations[tPid] then
+                                        tgtStr = " vs " .. Locale.Lookup(PlayerConfigurations[tPid]:GetCivilizationShortDescription())
+                                    end
+                                end)
+                                itemName = "Joint War" .. tgtStr
                             elseif string.find(vid, "ALLIANCE") or sid2 == "DIPLOACTION_ALLIANCE" then
                                 local aMap = {{RESEARCH="Research", CULTURAL="Cultural", ECONOMIC="Economic", MILITARY="Military", RELIGIOUS="Religious"}}
                                 local aKey = string.match(vid, "ALLIANCE_(%w+)")
@@ -236,8 +317,16 @@ for i = 0, 62 do
                             typeName = "FAVOR"; itemName = "Diplomatic Favor"
                         elseif itype == DealItemTypes.CITIES then
                             typeName = "CITY"; itemName = "City"
+                            pcall(function()
+                                local cn = item:GetValueTypeNameID()
+                                if cn and cn ~= "" then itemName = "City: " .. Locale.Lookup(cn) end
+                            end)
                         elseif itype == DealItemTypes.GREATWORK then
                             typeName = "GREAT_WORK"; itemName = "Great Work"
+                            pcall(function()
+                                local gn = item:GetValueTypeNameID()
+                                if gn and gn ~= "" then itemName = "Great Work: " .. Locale.Lookup(gn) end
+                            end)
                         end
                         if itemName ~= "" and itemName ~= "Unknown" then
                             print("DEAL_ITEM|" .. i .. "|" .. fromTag .. "|" .. typeName .. "|" .. itemName:gsub("|","/") .. "|" .. amount .. "|" .. duration)
@@ -572,6 +661,33 @@ for _, city in Players[target]:GetCities():Members() do
     local isCapital = city:IsCapital() and "1" or "0"
     print("CITY|THEIRS|" .. cid .. "|" .. cName .. "|" .. pop .. "|" .. isCapital)
 end
+-- Great Works held by each side (visible on Trade screen)
+local function emitGWs(pid, sideTag)
+    pcall(function()
+        for _, city in Players[pid]:GetCities():Members() do
+            local bldgs = city:GetBuildings()
+            if bldgs then
+                for bRow in GameInfo.Buildings() do
+                    if bldgs:HasBuilding(bRow.Index) then
+                        local numSlots = bldgs:GetNumGreatWorkSlots(bRow.Index) or 0
+                        for s = 0, numSlots - 1 do
+                            local gwIdx = bldgs:GetGreatWorkInSlot(bRow.Index, s)
+                            if gwIdx and gwIdx >= 0 then
+                                local gwTypeIdx = bldgs:GetGreatWorkTypeFromIndex(gwIdx)
+                                local gwRow = gwTypeIdx and GameInfo.GreatWorks[gwTypeIdx] or nil
+                                local gwName = gwRow and Locale.Lookup(gwRow.Name):gsub("|", "/") or ("GreatWork#" .. gwIdx)
+                                local gwObj = gwRow and (gwRow.GreatWorkObjectType or ""):gsub("GREATWORKOBJECT_", "") or ""
+                                print("GW|" .. sideTag .. "|" .. gwIdx .. "|" .. gwName .. "|" .. gwObj)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end)
+end
+emitGWs(me, "OURS")
+emitGWs(target, "THEIRS")
 print("{SENTINEL}")
 """
 
@@ -637,6 +753,14 @@ def parse_deal_options_response(lines: list[str]) -> DealOptions:
                     opts.our_cities.append(city)
                 else:
                     opts.their_cities.append(city)
+        elif line.startswith("GW|"):
+            parts = line.split("|")
+            if len(parts) >= 4:
+                gw_lbl = f"{parts[3]} ({parts[4]})" if len(parts) > 4 and parts[4] else parts[3]
+                if parts[1] == "OURS":
+                    opts.our_great_works.append(gw_lbl)
+                else:
+                    opts.their_great_works.append(gw_lbl)
     return opts
 
 
@@ -676,7 +800,12 @@ for i = 0, 62 do
                     elseif iType == DealItemTypes.AGREEMENTS then
                         typeName = "AGREEMENT"
                         if subType == DealAgreementTypes.OPEN_BORDERS then itemName = "Open Borders"
-                        elseif subType == DealAgreementTypes.JOINT_WAR then itemName = "Joint War"
+                        elseif subType == DealAgreementTypes.JOINT_WAR then
+                            local tgtName = ""
+                            if valueType and valueType >= 0 and PlayerConfigurations[valueType] then
+                                tgtName = " vs " .. Locale.Lookup(PlayerConfigurations[valueType]:GetCivilizationShortDescription())
+                            end
+                            itemName = "Joint War" .. tgtName
                         elseif subType == DealAgreementTypes.ALLIANCE then
                             local aNames = {"Research","Cultural","Economic","Military","Religious"}
                             itemName = (valueType >= 0 and valueType < 5 and aNames[valueType+1] or "Unknown") .. " Alliance"
@@ -687,9 +816,17 @@ for i = 0, 62 do
                     elseif iType == DealItemTypes.CITIES then
                         typeName = "CITY"
                         itemName = "City"
+                        pcall(function()
+                            local cn = item:GetValueTypeNameID()
+                            if cn and cn ~= "" then itemName = "City: " .. Locale.Lookup(cn) end
+                        end)
                     elseif iType == DealItemTypes.GREATWORK then
                         typeName = "GREAT_WORK"
                         itemName = "Great Work"
+                        pcall(function()
+                            local gn = item:GetValueTypeNameID()
+                            if gn and gn ~= "" then itemName = "Great Work: " .. Locale.Lookup(gn) end
+                        end)
                     end
                     if itemName ~= "" and itemName ~= "Unknown" then
                         local fromTag = "THEM"
@@ -1106,9 +1243,39 @@ def parse_diplomacy_response(lines: list[str]) -> list[CivInfo]:
                 has_embassy=parts[10] == "1",
                 they_have_delegation=parts[11] == "1",
                 they_have_embassy=parts[12] == "1",
+                we_have_open_borders=len(parts) > 13 and parts[13] == "1",
+                they_have_open_borders=len(parts) > 14 and parts[14] == "1",
                 modifiers=[],
                 available_actions=[],
             )
+        elif line.startswith("TIMERS|"):
+            parts = line.split("|", 2)
+            if len(parts) >= 3:
+                pid = int(parts[1])
+                if pid in civs:
+                    civs[pid].agreement_timers = [t for t in parts[2].split(";") if t]
+        elif line.startswith("CASUS|"):
+            parts = line.split("|", 2)
+            if len(parts) >= 3:
+                pid = int(parts[1])
+                if pid in civs:
+                    civs[pid].casus_belli = [c for c in parts[2].split(",") if c]
+        elif line.startswith("THIRD_WAR|"):
+            parts = line.split("|")
+            if len(parts) >= 5:
+                p1, p2, n1, n2 = int(parts[1]), int(parts[2]), parts[3], parts[4]
+                if p1 in civs:
+                    civs[p1].third_party_wars.append(n2)
+                if p2 in civs:
+                    civs[p2].third_party_wars.append(n1)
+        elif line.startswith("THIRD_ALLY|"):
+            parts = line.split("|")
+            if len(parts) >= 6:
+                p1, p2, n1, n2, atype = int(parts[1]), int(parts[2]), parts[3], parts[4], parts[5]
+                if p1 in civs:
+                    civs[p1].third_party_alliances.append(f"{n2} ({atype})")
+                if p2 in civs:
+                    civs[p2].third_party_alliances.append(f"{n1} ({atype})")
         elif line.startswith("MOD|"):
             parts = line.split("|")
             if len(parts) >= 4:

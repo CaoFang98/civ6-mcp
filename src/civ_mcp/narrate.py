@@ -124,12 +124,16 @@ def narrate_spies(spies: list[lq.SpyInfo]) -> str:
             loc = f"{s.city_name}{owner_tag} ({s.x},{s.y})"
         ops = ", ".join(s.available_ops) if s.available_ops else "none"
         mission_tag = (
-            f" | mission: {s.current_mission}" if s.current_mission != "none" else ""
+            f" | mission: {s.current_mission}"
+            + (f" ({s.turns_remaining}t left)" if s.turns_remaining > 0 else "")
+            if s.current_mission != "none"
+            else (f" | in transit ({s.turns_remaining}t left)" if s.turns_remaining > 0 else "")
         )
+        promo_tag = f" | promos: {', '.join(s.promotions)}" if s.promotions else ""
         escape_tag = " ** [ESCAPING — needs escape route] **" if s.is_escaping else ""
         lines.append(
             f"  id:{s.unit_id} [{rank_name}] {s.name} — at {loc} | moves:{s.moves}"
-            f" | xp:{s.xp}{mission_tag} | ops: {ops}{escape_tag}"
+            f" | xp:{s.xp}{promo_tag}{mission_tag} | ops: {ops}{escape_tag}"
         )
     lines.append("")
     lines.append("Actions:")
@@ -737,11 +741,29 @@ def narrate_empire_resources(
             if details:
                 parts.append(f" [{', '.join(details)}]")
             lines.append("".join(parts))
-    # Luxury summary
+    # Luxury summary (distinguish home-improved tradeable surplus vs imported copies + Monopolies)
     if luxuries:
+        home_lux_counts: dict[str, int] = {}
+        mono_by_lux: dict[str, str] = {}
+        for r in owned:
+            if r.resource_class == "luxury":
+                if r.improved and not r.pillaged:
+                    home_lux_counts[r.name] = home_lux_counts.get(r.name, 0) + 1
+                if r.monopoly_info:
+                    mono_by_lux[r.name] = r.monopoly_info
         lines.append("\nLuxury Resources:")
         for name, count in sorted(luxuries.items()):
-            extra = f" ({count - 1} tradeable)" if count > 1 else ""
+            home_cnt = home_lux_counts.get(name, 0)
+            imp_cnt = max(0, count - home_cnt)
+            surplus = max(0, home_cnt - 1)
+            tags = []
+            if surplus > 0:
+                tags.append(f"{surplus} tradeable")
+            if imp_cnt > 0:
+                tags.append(f"{imp_cnt} imported (not tradeable)")
+            if name in mono_by_lux:
+                tags.append(f"global: {mono_by_lux[name]}")
+            extra = f" ({'; '.join(tags)})" if tags else ""
             lines.append(f"  {name}: {count}{extra}")
     # Owned tile resources grouped by class
     for cls, label in [
@@ -754,8 +776,13 @@ def narrate_empire_resources(
             continue
         lines.append(f"\n{label}:")
         for r in items:
-            if r.improved:
-                lines.append(f"  {r.name} — improved at ({r.x},{r.y})")
+            imp_tag = f" [{r.improvement_type}]" if r.improvement_type else ""
+            if r.pillaged:
+                lines.append(
+                    f"  !! {r.name} — PILLAGED{imp_tag} at ({r.x},{r.y}) — needs builder repair!"
+                )
+            elif r.improved:
+                lines.append(f"  {r.name} — improved{imp_tag} at ({r.x},{r.y})")
             elif cls in ("luxury", "strategic"):
                 lines.append(
                     f"  !! {r.name} — UNIMPROVED at ({r.x},{r.y}) — needs builder!"
@@ -833,8 +860,9 @@ def narrate_diplomacy(civs: list[lq.CivInfo]) -> str:
                 )
             else:
                 lines.append(f"    Military: {c.military_strength}")
-        # Access: delegations/embassies
-        access = []
+        # Access: diplomatic visibility, delegations/embassies, open borders, grievances (both signs)
+        _VIS_NAMES = {0: "None", 1: "Limited", 2: "Open", 3: "Secret", 4: "Top Secret"}
+        access = [f"visibility: {_VIS_NAMES.get(c.access_level, str(c.access_level))}"]
         if c.has_delegation:
             access.append("we have delegation")
         if c.they_have_delegation:
@@ -843,10 +871,24 @@ def narrate_diplomacy(civs: list[lq.CivInfo]) -> str:
             access.append("we have embassy")
         if c.they_have_embassy:
             access.append("they have embassy")
+        if c.we_have_open_borders:
+            access.append("we have Open Borders")
+        if c.they_have_open_borders:
+            access.append("they have Open Borders")
         if c.grievances > 0:
-            access.append(f"grievances: {c.grievances}")
+            access.append(f"grievances: +{c.grievances} against them")
+        elif c.grievances < 0:
+            access.append(f"grievances: {abs(c.grievances)} against us")
         if access:
             lines.append(f"    Access: {', '.join(access)}")
+        if c.agreement_timers:
+            lines.append(f"    Timers: {', '.join(c.agreement_timers)}")
+        if c.casus_belli:
+            lines.append(f"    Casus Belli: {', '.join(c.casus_belli)}")
+        if c.third_party_wars:
+            lines.append(f"    At war with: {', '.join(c.third_party_wars)}")
+        if c.third_party_alliances:
+            lines.append(f"    Allied with: {', '.join(c.third_party_alliances)}")
         # Relationship modifiers
         if c.modifiers:
             for m in c.modifiers:
@@ -1100,6 +1142,12 @@ def narrate_deal_options(opts: lq.DealOptions) -> str:
         for c in opts.their_cities:
             cap = " (CAPITAL)" if c.is_capital else ""
             lines.append(f"  {c.name} (id={c.city_id}, pop {c.population}){cap}")
+    if opts.our_great_works or opts.their_great_works:
+        lines.append("\nGreat Works:")
+        if opts.our_great_works:
+            lines.append(f"  Ours: {', '.join(opts.our_great_works)}")
+        if opts.their_great_works:
+            lines.append(f"  Theirs: {', '.join(opts.their_great_works)}")
     lines.append("\nAgreements:")
     ob_status = "active" if opts.has_open_borders else "not active (available)"
     lines.append(f"  Open borders: {ob_status}")
@@ -1679,7 +1727,9 @@ def narrate_trade_routes(status: lq.TradeRouteStatus) -> str:
                 label = "City-State"
             else:
                 label = t.route_owner or "?"
-            parts = [f"  Trader (id:{t.unit_id}) {origin} -> {dest} ({label})"]
+            pos_str = f" at ({t.x},{t.y})" if (t.x > 0 or t.y > 0) else ""
+            rem_str = f" [{t.turns_remaining}t left]" if t.turns_remaining >= 0 else ""
+            parts = [f"  Trader (id:{t.unit_id}){pos_str} {origin} -> {dest} ({label}){rem_str}"]
             # Yields
             yields = []
             if t.origin_yields:
@@ -1692,6 +1742,8 @@ def narrate_trade_routes(status: lq.TradeRouteStatus) -> str:
             flags = []
             if t.has_quest:
                 flags.append("[QUEST]")
+            if t.has_trading_post:
+                flags.append("Trading Post")
             if t.pressure_out > 0 and t.religion_out:
                 flags.append(f"{t.religion_out} -> {t.pressure_out}")
             if t.pressure_in > 0 and t.religion_in:
@@ -1866,6 +1918,11 @@ def narrate_world_congress(status: lq.WorldCongressStatus) -> str:
         lines.append("\nProposals:")
         for p in status.proposals:
             lines.append(f"  {p.sender_name} -> {p.target_name}: {p.description}")
+
+    if status.emergencies:
+        lines.append("\nActive Emergencies / Competitions:")
+        for e in status.emergencies:
+            lines.append(f"  {e}")
 
     return "\n".join(lines)
 

@@ -794,3 +794,132 @@ class TestBatch1And2UIAlignment:
         assert "Geneva [City-State]" in rstext
         assert "at (12,18)" in rstext
         assert "[pressure: Catholicism:120]" in rstext
+
+
+class TestBatch3DeepUIAlignment:
+    def test_diplomacy_visibility_grievances_timers_casus_belli_and_third_party(self):
+        from civ_mcp.lua.diplomacy import (
+            build_deal_options_query,
+            build_diplomacy_query,
+            build_pending_deals_query,
+            parse_deal_options_response,
+            parse_diplomacy_response,
+        )
+        from civ_mcp.narrate import narrate_deal_options, narrate_diplomacy
+
+        d_lua = build_diplomacy_query()
+        assert "GetAllianceTurnsUntilExpiration" in d_lua
+        assert "THIRD_WAR|" in d_lua
+        assert "THIRD_ALLY|" in d_lua
+        assert "CASUS|" in d_lua
+        assert 'war == "1" and nRevCities or nCivCities' in d_lua
+
+        civs = parse_diplomacy_response(
+            [
+                "CIV|1|Rome|Trajan|1|0|UNFRIENDLY|-50|3|1|0|0|0|1|0",
+                "TIMERS|1|Friendship:12t left",
+                "CASUS|1|Surprise War,Formal War",
+                "THIRD_WAR|1|2|Rome|Greece",
+                "THIRD_ALLY|1|3|Rome|Egypt|Research",
+            ]
+        )
+        dtext = narrate_diplomacy(civs)
+        assert "visibility: Secret" in dtext
+        assert "grievances: 50 against us" in dtext
+        assert "we have Open Borders" in dtext
+        assert "Timers: Friendship:12t left" in dtext
+        assert "Casus Belli: Surprise War, Formal War" in dtext
+        assert "At war with: Greece" in dtext
+        assert "Allied with: Egypt (Research)" in dtext
+
+        # Trade options Great Works & pending deals name resolution
+        assert "GetGreatWorkInSlot" in build_deal_options_query(1)
+        assert "GetValueTypeNameID" in build_pending_deals_query()
+        opts = parse_deal_options_response(
+            [
+                "CIV|1|Rome",
+                "GW|OURS|0|The Iliad|WRITING",
+                "GW|THEIRS|5|Mona Lisa|PORTRAIT",
+            ]
+        )
+        otxt = narrate_deal_options(opts)
+        assert "The Iliad (WRITING)" in otxt
+        assert "Mona Lisa (PORTRAIT)" in otxt
+
+    def test_trade_spies_congress_and_monopolies_resources(self):
+        from civ_mcp.lua.congress import (
+            build_world_congress_query,
+            parse_world_congress_response,
+        )
+        from civ_mcp.lua.economy import (
+            build_trade_routes_query,
+            parse_trade_routes_response,
+        )
+        from civ_mcp.lua.espionage import build_get_spies_query, parse_spies_response
+        from civ_mcp.lua.map import (
+            build_empire_resources_query,
+            parse_empire_resources_response,
+        )
+        from civ_mcp.narrate import (
+            narrate_empire_resources,
+            narrate_spies,
+            narrate_trade_routes,
+            narrate_world_congress,
+        )
+
+        # Trade routes trading post + remaining turns
+        assert "TurnsRemaining" in build_trade_routes_query()
+        tr = parse_trade_routes_response(
+            [
+                "TRADE_STATUS|2|1|0",
+                "ROUTE|10|London|Rome|Rome|0|0|0|1|0||0||G6|G2|50,20|14",
+            ]
+        )
+        tr_text = narrate_trade_routes(tr)
+        assert "Trading Post" in tr_text
+        assert "[14t left]" in tr_text
+        assert "at (50,20)" in tr_text
+
+        # Spies: GS ops + turns remaining + promotions
+        s_lua = build_get_spies_query()
+        assert "SPY_LISTENING_POST" in s_lua
+        assert "SPY_DISRUPT_ROCKETRY" in s_lua
+        assert "GetSpyOperationEndTurn" in s_lua
+        spies = parse_spies_response(
+            ["1|Bond|10|12|2|30|0|Rome|1|SIPHON_FUNDS,LISTENING_POST|LISTENING_POST|on_mission|5|Linguist,Quartermaster"]
+        )
+        stext = narrate_spies(spies)
+        assert "mission: LISTENING_POST (5t left)" in stext
+        assert "promos: Linguist, Quartermaster" in stext
+
+        # World Congress emergencies
+        assert "GetEmergencyInfoTable" in build_world_congress_query()
+        wc = parse_world_congress_response(
+            [
+                "WC_STATUS|false|12|80|5|0,10,30",
+                "WC_EMERG|World's Fair||22|our score: 150",
+            ]
+        )
+        wctext = narrate_world_congress(wc)
+        assert "Active Emergencies / Competitions:" in wctext
+        assert "World's Fair, 22t left — our score: 150" in wctext
+
+        # Empire resources: Monopolies, imported vs home tradeable, pillaged, truly unowned nearby
+        er_lua = build_empire_resources_query()
+        assert "GetEconomicManager" in er_lua
+        assert "tPlot:GetOwner() == -1" in er_lua
+        assert "IsImprovementPillaged" in er_lua
+        sp, owned, nearby, lux = parse_empire_resources_response(
+            [
+                "LUXURY_OWNED|WINE|3",
+                "LUXURY_OWNED|SILK|1",
+                "OWNED|WINE|luxury|1|10,10|0|PLANTATION|2/3 (66% MONOPOLY)",
+                "OWNED|WINE|luxury|1|11,10|0|INDUSTRY|2/3 (66% MONOPOLY)",
+                "OWNED|IRON|strategic|0|12,10|1|MINE|",
+            ]
+        )
+        er_text = narrate_empire_resources(sp, owned, nearby, lux)
+        assert "WINE: 3 (1 tradeable; 1 imported (not tradeable); global: 2/3 (66% MONOPOLY))" in er_text
+        assert "SILK: 1 (1 imported (not tradeable))" in er_text
+        assert "PILLAGED [MINE]" in er_text
+        assert "improved [INDUSTRY]" in er_text

@@ -33,6 +33,19 @@ def build_get_spies_query() -> str:
     return f"""
 local me = Game.GetLocalPlayer()
 local SPY_OPS = {{{op_entries}}}
+-- Dynamically resolve additional GS/XP spy operations from UnitOperationTypes if present
+local EXTRA_SPY_OPS = {{
+    LISTENING_POST = "SPY_LISTENING_POST",
+    DISRUPT_ROCKETRY = "SPY_DISRUPT_ROCKETRY",
+    BREACH_DAM = "SPY_BREACH_DAM",
+    FOMENT_UNREST = "SPY_FOMENT_UNREST",
+    STEAL_GREAT_WORK = "SPY_GREAT_WORK_HEIST",
+}}
+for k, enumKey in pairs(EXTRA_SPY_OPS) do
+    if not SPY_OPS[k] and UnitOperationTypes and UnitOperationTypes[enumKey] then
+        SPY_OPS[k] = UnitOperationTypes[enumKey]
+    end
+end
 for i, u in Players[me]:GetUnits():Members() do
     local entry = GameInfo.Units[u:GetType()]
     if entry and entry.UnitType == "UNIT_SPY" then
@@ -42,12 +55,20 @@ for i, u in Players[me]:GetUnits():Members() do
             local uid = u:GetID() + me * 65536
             local rank = 1
             local xp = 0
+            local ownedPromos = {{}}
             local exp = u:GetExperience()
             if exp then
                 local ok_r, lv = pcall(function() return exp:GetLevel() end)
                 if ok_r and lv then rank = lv end
                 local ok_x, ep = pcall(function() return exp:GetExperiencePoints() end)
                 if ok_x and ep then xp = ep end
+                pcall(function()
+                    for pr in GameInfo.UnitPromotions() do
+                        if pr.PromotionClass == "PROMOTION_CLASS_SPY" and exp:HasPromotion(pr.Index) then
+                            table.insert(ownedPromos, Locale.Lookup(pr.Name):gsub("|", "/"):gsub(",", " "))
+                        end
+                    end
+                end)
             end
             local moves = u:GetMovesRemaining()
             local cityName = "none"
@@ -55,6 +76,13 @@ for i, u in Players[me]:GetUnits():Members() do
             local opStr = ""
             local currentOp = "none"
             local status = "idle"
+            local turnsRem = 0
+            pcall(function()
+                local endTurn = u:GetSpyOperationEndTurn()
+                if endTurn and endTurn > Game.GetCurrentGameTurn() then
+                    turnsRem = endTurn - Game.GetCurrentGameTurn()
+                end
+            end)
             if x == -9999 then
                 status = "in_transit"
             else
@@ -83,10 +111,10 @@ for i, u in Players[me]:GetUnits():Members() do
                     status = "on_mission"
                 end
             end
-            print(uid.."|"..name.."|"..x.."|"..y.."|"..rank.."|"..xp.."|"..moves.."|"..cityName.."|"..cityOwner.."|"..opStr.."|"..currentOp.."|"..status)
+            print(uid.."|"..name.."|"..x.."|"..y.."|"..rank.."|"..xp.."|"..moves.."|"..cityName.."|"..cityOwner.."|"..opStr.."|"..currentOp.."|"..status.."|"..turnsRem.."|"..table.concat(ownedPromos, ","))
         end)
         if not ok_spy then
-            print("0|ERROR_SPY|0|0|1|0|0|none|-1||none|idle")
+            print("0|ERROR_SPY|0|0|1|0|0|none|-1||none|idle|0|")
         end
     end
 end
@@ -117,6 +145,8 @@ def parse_spies_response(lines: list[str]) -> list[SpyInfo]:
             available_ops = [op for op in ops_str.split(",") if op]
             current_mission = parts[10].strip() if len(parts) > 10 else "none"
             status_str = parts[11].strip() if len(parts) > 11 else "idle"
+            turns_rem = int(parts[12]) if len(parts) > 12 and parts[12].isdigit() else 0
+            promos = [p for p in parts[13].split(",") if p] if len(parts) > 13 and parts[13] else []
             is_escaping = status_str == "escaping"
             spies.append(
                 SpyInfo(
@@ -134,6 +164,8 @@ def parse_spies_response(lines: list[str]) -> list[SpyInfo]:
                     current_mission=current_mission,
                     is_escaping=is_escaping,
                     status=status_str,
+                    turns_remaining=turns_rem,
+                    promotions=promos,
                 )
             )
         except (ValueError, IndexError):

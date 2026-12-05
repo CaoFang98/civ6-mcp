@@ -247,6 +247,8 @@ class SpyInfo:
     current_mission: str = "none"  # active mission e.g. "COUNTERSPY", or "none"
     is_escaping: bool = False  # True if spy is caught and needs escape route
     status: str = "idle"  # "idle", "in_transit", "on_mission", "escaping"
+    turns_remaining: int = 0
+    promotions: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -409,9 +411,15 @@ class CivInfo:
         default_factory=list
     )  # player IDs with defensive pacts
     military_strength: int = 0  # their military strength
-    num_cities: int = 0  # number of cities they own
+    num_cities: int = 0  # number of cities they own (revealed only if at war)
     visible_cities: list[VisibleCity] = field(default_factory=list)
     agendas: list[AgendaInfo] = field(default_factory=list)
+    we_have_open_borders: bool = False
+    they_have_open_borders: bool = False
+    agreement_timers: list[str] = field(default_factory=list)
+    third_party_wars: list[str] = field(default_factory=list)
+    third_party_alliances: list[str] = field(default_factory=list)
+    casus_belli: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -654,6 +662,9 @@ class OwnedResource:
     improved: bool
     x: int
     y: int
+    pillaged: bool = False
+    improvement_type: str = ""
+    monopoly_info: str = ""  # e.g. "2/4 (50%)" in Monopolies & Corporations mode
 
 
 @dataclass
@@ -837,6 +848,8 @@ class DealOptions:
     has_open_borders: bool = False
     alliance_eligible: bool = False
     current_alliance: str | None = None
+    our_great_works: list[str] = field(default_factory=list)
+    their_great_works: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -1243,6 +1256,8 @@ class TraderInfo:
     religion_in: str = ""
     has_quest: bool = False
     is_city_state: bool = False
+    has_trading_post: bool = False
+    turns_remaining: int = -1
 
 
 @dataclass
@@ -1294,6 +1309,7 @@ class WorldCongressStatus:
     favor_costs: list[int]  # [0, 10, 30, 60, 100, 150]
     resolutions: list[CongressResolution]
     proposals: list[CongressProposal]
+    emergencies: list[str] = field(default_factory=list)
 
 
 # --- Scattered dataclasses (originally defined mid-file near their builders) ---
