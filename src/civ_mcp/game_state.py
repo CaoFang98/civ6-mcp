@@ -191,13 +191,13 @@ class GameState:
     async def get_map_area(
         self, center_x: int, center_y: int, radius: int = 2
     ) -> list[lq.TileInfo]:
-        lines = await self.conn.execute_read(
+        lines = await self.conn.execute_write(
             lq.build_map_area_query(center_x, center_y, radius)
         )
         return lq.parse_map_response(lines)
 
     async def get_strategic_map(self) -> lq.StrategicMapData:
-        lines = await self.conn.execute_read(lq.build_strategic_map_query())
+        lines = await self.conn.execute_write(lq.build_strategic_map_query())
         return lq.parse_strategic_map_response(lines)
 
     async def get_diplomacy(self) -> list[lq.CivInfo]:
@@ -283,7 +283,7 @@ class GameState:
                 now_match = re.search(r"now_at:(\d+),(\d+)", result)
                 if now_match:
                     vis_x, vis_y = int(now_match.group(1)), int(now_match.group(2))
-                    vis_lines = await self.conn.execute_read(
+                    vis_lines = await self.conn.execute_write(
                         lq.build_post_move_visibility_query(vis_x, vis_y)
                     )
                     vis_tiles = lq.parse_post_move_visibility(vis_lines)
@@ -498,7 +498,7 @@ class GameState:
 
     async def get_settle_advisor(self, unit_index: int) -> str:
         lua = lq.build_settle_advisor_query(unit_index)
-        lines = await self.conn.execute_read(lua)
+        lines = await self.conn.execute_write(lua)
         candidates = lq.parse_settle_advisor_response(lines)
         if candidates:
             return narrate_settle_candidates(candidates)
@@ -514,7 +514,7 @@ class GameState:
 
     async def get_global_settle_scan(self) -> list[lq.SettleCandidate]:
         lua = lq.build_global_settle_scan()
-        lines = await self.conn.execute_read(lua)
+        lines = await self.conn.execute_write(lua)
         return lq.parse_settle_advisor_response(lines)
 
     async def fortify_unit(self, unit_index: int) -> str:

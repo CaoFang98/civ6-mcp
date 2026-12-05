@@ -125,6 +125,9 @@ local function resVisible(resEntry)
         local pCul = Players[Game.GetLocalPlayer()]:GetCulture()
         if not (c and pCul and pCul:HasCivic(c.Index)) then return false end
     end
+    if resEntry.ResourceClassType == "RESOURCECLASS_LEY_LINE" or resEntry.ResourceType == "RESOURCE_LEY_LINE" then
+        return false
+    end
     return true
 end"""
 
