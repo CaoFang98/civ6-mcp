@@ -290,7 +290,7 @@ for i = 0, 62 do
                         local ok4, sid2 = pcall(function() return item:GetSubTypeID() end); sid2 = (ok4 and sid2) and tostring(sid2) or ""
                         local amount = item:GetAmount() or 0
                         local duration = item:GetDuration() or 0
-                        elseif itype == DealItemTypes.AGREEMENTS then
+                        if itype == DealItemTypes.AGREEMENTS then
                             typeName = "AGREEMENT"
                             if vid == "OPEN_BORDERS" or sid2 == "DIPLOACTION_OPEN_BORDERS" then itemName = "Open Borders"
                             elseif vid == "JOINT_WAR" or sid2 == "DIPLOACTION_JOINT_WAR" then
