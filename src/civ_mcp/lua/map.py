@@ -492,7 +492,6 @@ def build_global_settle_scan() -> str:
 local me = Game.GetLocalPlayer()
 local vis = PlayersVisibility[me]
 local pTech = Players[me]:GetTechs()
-{RES_VISIBLE}
 local w, h = Map.GetGridSize()
 {_SETTLE_PREAMBLE}
 for y = 0, h - 1 do

@@ -23,7 +23,8 @@ local function traitAllowed(row)
 end
 local function cleanStr(s)
     if not s then return "" end
-    return tostring(s):gsub("|", "/"):gsub("[\\r\\n]+", " ")
+    local out = tostring(s):gsub("|", "/"):gsub("[\\r\\n]+", " ")
+    return out
 end
 local techIdx = te:GetResearchingTech()
 local civicIdx = cu:GetProgressingCivic()

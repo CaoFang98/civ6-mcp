@@ -65,7 +65,8 @@ for i, u in Players[me]:GetUnits():Members() do
                 pcall(function()
                     for pr in GameInfo.UnitPromotions() do
                         if pr.PromotionClass == "PROMOTION_CLASS_SPY" and exp:HasPromotion(pr.Index) then
-                            table.insert(ownedPromos, Locale.Lookup(pr.Name):gsub("|", "/"):gsub(",", " "))
+                            local prNm = Locale.Lookup(pr.Name):gsub("|", "/"):gsub(",", " ")
+                            table.insert(ownedPromos, prNm)
                         end
                     end
                 end)

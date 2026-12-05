@@ -37,7 +37,8 @@ local me = Game.GetLocalPlayer()
 local pCulture = Players[me]:GetCulture()
 local function cleanStr(s)
     if not s then return "" end
-    return tostring(s):gsub("|", "/"):gsub("[\\r\\n]+", " ")
+    local out = tostring(s):gsub("|", "/"):gsub("[\\r\\n]+", " ")
+    return out
 end
 local govIdx = pCulture:GetCurrentGovernment()
 local govName = "None"
@@ -221,7 +222,11 @@ for row in GameInfo.Governors() do
             for pr in GameInfo.GovernorPromotionPrereqs() do
                 if not promoPrereqs[pr.GovernorPromotionType] then promoPrereqs[pr.GovernorPromotionType] = {} end
                 local pRow = GameInfo.GovernorPromotions[pr.PrereqGovernorPromotion]
-                table.insert(promoPrereqs[pr.GovernorPromotionType], pRow and Locale.Lookup(pRow.Name):gsub("|", "/"):gsub(",", " ") or pr.PrereqGovernorPromotion)
+                local preName = pr.PrereqGovernorPromotion
+                if pRow then
+                    preName = Locale.Lookup(pRow.Name):gsub("|", "/"):gsub(",", " ")
+                end
+                table.insert(promoPrereqs[pr.GovernorPromotionType], preName)
             end
         end)
         local promoEraLock = {}
@@ -482,7 +487,8 @@ local pDiplo = Players[me]:GetDiplomacy()
 local qMgr = Game.GetQuestsManager()
 local function cleanStr(s)
     if not s then return "" end
-    return tostring(s):gsub("|", "/"):gsub("[\\r\\n]+", " ")
+    local out = tostring(s):gsub("|", "/"):gsub("[\\r\\n]+", " ")
+    return out
 end
 local infPts, infPT, infThresh = 0, 0, 0
 pcall(function()
@@ -741,7 +747,8 @@ local pCulture = Players[me]:GetCulture()
 local curGov = pCulture:GetCurrentGovernment()
 local function cleanStr(s)
     if not s then return "" end
-    return tostring(s):gsub("|", "/"):gsub("[\\r\\n]+", " ")
+    local out = tostring(s):gsub("|", "/"):gsub("[\\r\\n]+", " ")
+    return out
 end
 for row in GameInfo.Governments() do
     local unlocked = false
