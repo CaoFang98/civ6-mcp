@@ -488,7 +488,7 @@ class TestFogOfWarInformationBoundaries:
             build_wonder_advisor_query,
         )
 
-        assert "IsResourceVisible" in _LUA_RES_VISIBLE
+        assert "IsResourceVisible(resEntry.Hash)" in _LUA_RES_VISIBLE
         assert "PrereqCivic" in _LUA_RES_VISIBLE
         for lua in (
             build_district_advisor_query(65536, "DISTRICT_HARBOR"),

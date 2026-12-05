@@ -105,15 +105,15 @@ def _int(s: str) -> int:
 # Interpolate into f-string builders with {_LUA_RES_VISIBLE} etc.
 # ---------------------------------------------------------------------------
 
-# Resource visibility check — uses native PlayerResources:IsResourceVisible (covers
-# PrereqTech, PrereqCivic, and Secret Society resources like RESOURCE_LEY_LINE),
-# with fallback to PrereqTech/PrereqCivic if IsResourceVisible is unavailable.
+# Resource visibility check — uses native PlayerResources:IsResourceVisible(resEntry.Hash)
+# (same as PlotToolTip.lua: covers PrereqTech, PrereqCivic, and Secret Society resources
+# like RESOURCE_LEY_LINE with UnlocksFromEffect=true).
 _LUA_RES_VISIBLE = """\
 local _pResVis = Players[Game.GetLocalPlayer()]:GetResources()
 local function resVisible(resEntry)
     if not resEntry then return false end
-    if _pResVis and _pResVis.IsResourceVisible then
-        local ok, vis = pcall(function() return _pResVis:IsResourceVisible(resEntry.Index) end)
+    if _pResVis and _pResVis.IsResourceVisible and resEntry.Hash then
+        local ok, vis = pcall(function() return _pResVis:IsResourceVisible(resEntry.Hash) end)
         if ok and vis ~= nil then return vis end
     end
     if resEntry.PrereqTech then
