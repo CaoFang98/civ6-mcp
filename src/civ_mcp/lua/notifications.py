@@ -18,6 +18,18 @@ local me = Game.GetLocalPlayer()
 local list = NotificationManager.GetList(me)
 local seen = {}
 local found = 0
+local readyUnits = {}
+local pUnits = Players[me] and Players[me]:GetUnits() or nil
+if pUnits then
+    for _, u in pUnits:Members() do
+        local okR, rdy = pcall(function() return u:IsReadyToMove() end)
+        if okR and rdy and u:GetX() ~= -9999 and u:GetMovesRemaining() > 0 then
+            local info = GameInfo.Units[u:GetType()]
+            local ut = info and (info.UnitType:gsub("UNIT_", "")) or "UNIT"
+            table.insert(readyUnits, ut .. "#" .. u:GetID() .. "@(" .. u:GetX() .. "," .. u:GetY() .. ") mv:" .. string.format("%.0f", u:GetMovesRemaining()))
+        end
+    end
+end
 if list then
     for _, nid in ipairs(list) do
         local entry = NotificationManager.Find(me, nid)
@@ -31,12 +43,23 @@ if list then
                 if not seen[typeName] then
                     seen[typeName] = true
                     local msg = (entry:GetMessage() or ""):gsub("|", "/")
+                    if typeName == "ENDTURN_BLOCKING_UNITS" and #readyUnits > 0 then
+                        msg = msg .. " [" .. table.concat(readyUnits, ", ") .. "]"
+                    end
                     print("BLOCKING|" .. typeName .. "|" .. msg)
                     found = found + 1
                 end
             end
         end
     end
+end
+-- NotificationManager may not emit NOTIFICATION_COMMAND_UNITS until after
+-- ACTION_ENDTURN is attempted (e.g. right after clearing a production blocker).
+-- Catch ready-to-move units proactively so end_turn never hangs for 60s.
+if not seen["ENDTURN_BLOCKING_UNITS"] and #readyUnits > 0 then
+    seen["ENDTURN_BLOCKING_UNITS"] = true
+    print("BLOCKING|ENDTURN_BLOCKING_UNITS|Units ready to move: " .. table.concat(readyUnits, ", "))
+    found = found + 1
 end
 if found == 0 then print("NONE") end
 print("{SENTINEL}")
