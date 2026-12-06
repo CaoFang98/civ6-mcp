@@ -47,3 +47,30 @@ class PendingEndTurnTest(unittest.IsolatedAsyncioTestCase):
             result = await end_turn._advance_or_finish_turn(game)
         self.assertTrue(result.startswith("ERR:TURN_UNKNOWN|"))
         conn.execute_write.assert_not_awaited()
+
+    async def test_units_blocker_is_not_bypassed_when_can_end_turn_misreports_true(self):
+        async def fake_read(lua):
+            if "UNITS_NEED_ORDERS" in lua:
+                return ["UNITS_NEED_ORDERS"]
+            return []
+
+        async def fake_write(lua):
+            if "BLOCKING|" in lua:
+                return ["BLOCKING|ENDTURN_BLOCKING_UNITS|指挥单位"]
+            if "UI.CanEndTurn()" in lua:
+                return ["CAN_END"]
+            if "ACTION_ENDTURN" in lua:
+                raise AssertionError("ACTION_ENDTURN must not be submitted when ENDTURN_BLOCKING_UNITS is active")
+            return []
+
+        conn = SimpleNamespace(execute_read=AsyncMock(side_effect=fake_read), execute_write=AsyncMock(side_effect=fake_write))
+        game = GameState(conn)
+        game.get_diplomacy_sessions = AsyncMock(return_value=[])
+        game.get_pending_deals = AsyncMock(return_value=[])
+        game.dismiss_popup = AsyncMock(return_value="none")
+        game.get_world_congress = AsyncMock(return_value=SimpleNamespace(turns_until_next=10, is_in_session=False, resolutions=[]))
+        game.check_game_over = AsyncMock(return_value=None)
+        with patch.object(end_turn, "_get_turn_number", AsyncMock(return_value=12)):
+            result = await end_turn.execute_end_turn(game)
+        self.assertIn("Cannot end turn", result)
+        self.assertIn("Move or skip remaining units", result)

@@ -1126,6 +1126,14 @@ async def execute_end_turn(gs: GameState) -> str:
                             "ENDTURN_BLOCKING_RESEARCH",
                             "ENDTURN_BLOCKING_CIVIC",
                             "ENDTURN_BLOCKING_PRODUCTION",
+                            "ENDTURN_BLOCKING_UNITS",
+                            "ENDTURN_BLOCKING_STACKED_UNITS",
+                            "ENDTURN_BLOCKING_FILL_CIVIC_SLOT",
+                            "ENDTURN_BLOCKING_PANTHEON",
+                            "ENDTURN_BLOCKING_COMMEMORATION_AVAILABLE",
+                            "ENDTURN_BLOCKING_CONSIDER_RAZE_CITY",
+                            "ENDTURN_BLOCKING_CONSIDER_DISLOYAL_CITY",
+                            "ENDTURN_BLOCKING_WORLD_CONGRESS_SESSION",
                         }
                         for bt, _ in hard_blockers
                     )
