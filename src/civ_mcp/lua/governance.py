@@ -17,6 +17,7 @@ from civ_mcp.lua.models import (
     CityStateInfo,
     DedicationChoice,
     DedicationStatus,
+    FreeCityInfo,
     EnvoyStatus,
     GovernmentOption,
     GovernmentStatus,
@@ -480,14 +481,15 @@ print("{SENTINEL}")
 
 def build_city_states_query() -> str:
     """List known city-states with envoy counts, quests, suzerain bonus, and levy cost (InGame context)."""
-    return """
+    return r"""
 local me = Game.GetLocalPlayer()
 local pInfluence = Players[me]:GetInfluence()
 local pDiplo = Players[me]:GetDiplomacy()
+local pVis = PlayersVisibility and PlayersVisibility[me] or nil
 local qMgr = Game.GetQuestsManager()
 local function cleanStr(s)
     if not s then return "" end
-    local out = tostring(s):gsub("|", "/"):gsub("[\\r\\n]+", " ")
+    local out = tostring(s):gsub("|", "/"):gsub("[\r\n]+", " ")
     return out
 end
 local infPts, infPT, infThresh = 0, 0, 0
@@ -505,73 +507,91 @@ csTypeMap["LEADER_MINOR_CIV_RELIGIOUS"] = "Religious"
 csTypeMap["LEADER_MINOR_CIV_TRADE"] = "Trade"
 csTypeMap["LEADER_MINOR_CIV_INDUSTRIAL"] = "Industrial"
 for i = 0, 62 do
-    if Players[i] and Players[i]:IsAlive() and Players[i]:IsMajor() == false and Players[i]:IsBarbarian() == false and pDiplo:HasMet(i) then
+    if Players[i] and Players[i]:IsAlive() and Players[i]:IsMajor() == false and Players[i]:IsBarbarian() == false then
         local cfg = PlayerConfigurations[i]
-        local name = cleanStr(Locale.Lookup(cfg:GetPlayerName()))
-        local leaderType = cfg:GetLeaderTypeName() or ""
-        local csType = "Unknown"
-        local leader = GameInfo.Leaders[leaderType]
-        if leader and leader.InheritFrom then
-            csType = csTypeMap[leader.InheritFrom] or leader.InheritFrom
-        end
-        local suzBonus = ""
-        pcall(function()
-            for lt in GameInfo.LeaderTraits() do
-                if lt.LeaderType == leaderType and lt.TraitType and not lt.TraitType:find("MINOR_CIV_DEFAULT") then
-                    local tr = GameInfo.Traits[lt.TraitType]
-                    if tr and tr.Description then
-                        suzBonus = cleanStr(Locale.Lookup(tr.Description))
-                        break
-                    end
-                end
-            end
-        end)
-        local csInfluence = Players[i]:GetInfluence()
-        local envoys = csInfluence:GetTokensReceived(me)
-        local suzID = csInfluence:GetSuzerain() or -1
-        local suzName = "None"
-        local suzEnvoys = 0
-        if suzID >= 0 and suzID ~= 63 then
-            suzEnvoys = csInfluence:GetTokensReceived(suzID) or 0
-            if suzID == me or pDiplo:HasMet(suzID) then
-                local sCfg = PlayerConfigurations[suzID]
-                if sCfg then suzName = cleanStr(Locale.Lookup(sCfg:GetCivilizationShortDescription())) end
-            else
-                suzName = "Unmet Civilization"
-            end
-        end
-        local rivalEnvoys = {}
-        for j = 0, 62 do
-            if j ~= me and Players[j] and Players[j]:IsAlive() and Players[j]:IsMajor() and pDiplo:HasMet(j) then
-                local rTok = csInfluence:GetTokensReceived(j) or 0
-                if rTok > 0 then
-                    local rCfg = PlayerConfigurations[j]
-                    local rName = rCfg and cleanStr(Locale.Lookup(rCfg:GetCivilizationShortDescription())) or ("P" .. j)
-                    table.insert(rivalEnvoys, rName .. ":" .. rTok)
-                end
-            end
-        end
-        local questStr = ""
-        if qMgr then
+        local civType = (cfg and cfg.GetCivilizationTypeName and cfg:GetCivilizationTypeName()) or ""
+        local leaderType = (cfg and cfg.GetLeaderTypeName and cfg:GetLeaderTypeName()) or ""
+        local isFreeCities = (i == 62 or civType == "CIVILIZATION_FREE_CITIES" or leaderType == "LEADER_FREE_CITIES")
+        if isFreeCities then
             pcall(function()
-                for q in GameInfo.Quests() do
-                    if qMgr:HasActiveQuestFromPlayer(me, i, q.Index) then
-                        local qName = qMgr:GetActiveQuestName(me, i, q.Index) or q.QuestType
-                        questStr = cleanStr(Locale.Lookup(qName))
-                        break
+                local cities = Players[i]:GetCities()
+                if cities and pVis then
+                    for _, city in cities:Members() do
+                        local cx, cy = city:GetX(), city:GetY()
+                        if pVis:IsRevealed(cx, cy) then
+                            local cname = cleanStr(Locale.Lookup(city:GetName()))
+                            local pop = city:GetPopulation() or 0
+                            print("FREE_CITY|" .. cname .. "|" .. cx .. "|" .. cy .. "|" .. pop)
+                        end
                     end
                 end
             end)
-        end
-        local levyCost = 0
-        pcall(function()
-            if suzID == me and pInfluence.GetLevyMilitaryCost then
-                levyCost = math.floor(pInfluence:GetLevyMilitaryCost(i) or 0)
+        elseif pDiplo:HasMet(i) then
+            local name = cleanStr(Locale.Lookup(cfg:GetPlayerName()))
+            local csType = "Unknown"
+            local leader = GameInfo.Leaders[leaderType]
+            if leader and leader.InheritFrom then
+                csType = csTypeMap[leader.InheritFrom] or leader.InheritFrom
             end
-        end)
-        local atWar = pDiplo:IsAtWarWith(i) and "1" or "0"
-        local canSend = pInfluence:CanGiveTokensToPlayer(i) and "1" or "0"
-        print("CS|" .. i .. "|" .. name .. "|" .. csType .. "|" .. envoys .. "|" .. suzID .. "|" .. suzName .. "|" .. canSend .. "|" .. questStr .. "|" .. suzBonus .. "|" .. suzEnvoys .. "|" .. table.concat(rivalEnvoys, ",") .. "|" .. levyCost .. "|" .. atWar)
+            local suzBonus = ""
+            pcall(function()
+                for lt in GameInfo.LeaderTraits() do
+                    if lt.LeaderType == leaderType and lt.TraitType and not lt.TraitType:find("MINOR_CIV_DEFAULT") then
+                        local tr = GameInfo.Traits[lt.TraitType]
+                        if tr and tr.Description then
+                            suzBonus = cleanStr(Locale.Lookup(tr.Description))
+                            break
+                        end
+                    end
+                end
+            end)
+            local csInfluence = Players[i]:GetInfluence()
+            local envoys = csInfluence:GetTokensReceived(me)
+            local suzID = csInfluence:GetSuzerain() or -1
+            local suzName = "None"
+            local suzEnvoys = 0
+            if suzID >= 0 and suzID ~= 63 then
+                suzEnvoys = csInfluence:GetTokensReceived(suzID) or 0
+                if suzID == me or pDiplo:HasMet(suzID) then
+                    local sCfg = PlayerConfigurations[suzID]
+                    if sCfg then suzName = cleanStr(Locale.Lookup(sCfg:GetCivilizationShortDescription())) end
+                else
+                    suzName = "Unmet Civilization"
+                end
+            end
+            local rivalEnvoys = {}
+            for j = 0, 62 do
+                if j ~= me and Players[j] and Players[j]:IsAlive() and Players[j]:IsMajor() and pDiplo:HasMet(j) then
+                    local rTok = csInfluence:GetTokensReceived(j) or 0
+                    if rTok > 0 then
+                        local rCfg = PlayerConfigurations[j]
+                        local rName = rCfg and cleanStr(Locale.Lookup(rCfg:GetCivilizationShortDescription())) or ("P" .. j)
+                        table.insert(rivalEnvoys, rName .. ":" .. rTok)
+                    end
+                end
+            end
+            local questStr = ""
+            if qMgr then
+                pcall(function()
+                    for q in GameInfo.Quests() do
+                        if qMgr:HasActiveQuestFromPlayer(me, i, q.Index) then
+                            local qName = qMgr:GetActiveQuestName(me, i, q.Index) or q.QuestType
+                            questStr = cleanStr(Locale.Lookup(qName))
+                            break
+                        end
+                    end
+                end)
+            end
+            local levyCost = 0
+            pcall(function()
+                if suzID == me and pInfluence.GetLevyMilitaryCost then
+                    levyCost = math.floor(pInfluence:GetLevyMilitaryCost(i) or 0)
+                end
+            end)
+            local atWar = pDiplo:IsAtWarWith(i) and "1" or "0"
+            local canSend = pInfluence:CanGiveTokensToPlayer(i) and "1" or "0"
+            print("CS|" .. i .. "|" .. name .. "|" .. csType .. "|" .. envoys .. "|" .. suzID .. "|" .. suzName .. "|" .. canSend .. "|" .. questStr .. "|" .. suzBonus .. "|" .. suzEnvoys .. "|" .. table.concat(rivalEnvoys, ",") .. "|" .. levyCost .. "|" .. atWar)
+        end
     end
 end
 print("{SENTINEL}")
@@ -1049,6 +1069,7 @@ def parse_city_states_response(lines: list[str]) -> EnvoyStatus:
     inf_pt = 0.0
     inf_thresh = 0
     city_states: list[CityStateInfo] = []
+    free_cities: list[FreeCityInfo] = []
 
     for line in lines:
         if line.startswith("TOKENS|"):
@@ -1059,6 +1080,20 @@ def parse_city_states_response(lines: list[str]) -> EnvoyStatus:
                     inf_pts = float(p[2])
                     inf_pt = float(p[3])
                     inf_thresh = int(float(p[4]))
+                except ValueError:
+                    pass
+        elif line.startswith("FREE_CITY|"):
+            parts = line.split("|")
+            if len(parts) >= 5:
+                try:
+                    free_cities.append(
+                        FreeCityInfo(
+                            name=parts[1],
+                            x=int(parts[2]),
+                            y=int(parts[3]),
+                            population=int(parts[4]),
+                        )
+                    )
                 except ValueError:
                     pass
         elif line.startswith("CS|"):
@@ -1088,6 +1123,7 @@ def parse_city_states_response(lines: list[str]) -> EnvoyStatus:
         influence_points=inf_pts,
         influence_per_turn=inf_pt,
         influence_threshold=inf_thresh,
+        free_cities=free_cities,
     )
 
 

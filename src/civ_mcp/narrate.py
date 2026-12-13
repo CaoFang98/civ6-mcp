@@ -1443,6 +1443,12 @@ def narrate_city_states(status: lq.EnvoyStatus) -> str:
                 lines.append(f"    Suzerain bonus: {cs.suzerain_bonus}")
     if status.tokens_available > 0:
         lines.append("\nUse send_envoy(player_id) to send an envoy.")
+    if getattr(status, "free_cities", None):
+        lines.append(
+            "\nRevealed Free Cities (independent hostile faction, not a city-state; cannot receive envoys):"
+        )
+        for fc in status.free_cities:
+            lines.append(f"  {fc.name} at ({fc.x},{fc.y}), pop {fc.population}")
     return "\n".join(lines)
 
 

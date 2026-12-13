@@ -1023,6 +1023,16 @@ class CityStateInfo:
 
 
 @dataclass
+class FreeCityInfo:
+    """A revealed independent Free City (not a city-state)."""
+
+    name: str
+    x: int
+    y: int
+    population: int = 0
+
+
+@dataclass
 class EnvoyStatus:
     """Full envoy status for the player."""
 
@@ -1031,6 +1041,7 @@ class EnvoyStatus:
     influence_points: float = 0.0
     influence_per_turn: float = 0.0
     influence_threshold: int = 0
+    free_cities: list[FreeCityInfo] = field(default_factory=list)
 
 
 @dataclass
